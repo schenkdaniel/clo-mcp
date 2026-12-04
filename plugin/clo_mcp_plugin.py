@@ -71,7 +71,7 @@ RECENT_OPS_KEPT = 20
 # Kept in step with manifest.json by a test. The server compares this
 # against the copy it shipped, so a CLO-side script left over from an
 # earlier version is reported plainly instead of failing as "unknown op".
-PLUGIN_VERSION = "0.4.2"
+PLUGIN_VERSION = "0.4.3"
 DEFAULT_PORT = 9877
 PORT_ATTEMPTS = 10
 TICK_MS = 50
@@ -505,6 +505,7 @@ class Bridge(object):
         self.clients = {}
         self.timer_id = None
         self._timer_proc = None
+        self._hwnd = None
         self.timer_error = None
         self.ticks = 0
         self._cf = None
@@ -560,7 +561,20 @@ class Bridge(object):
             port = int(os.environ.get("CLO_MCP_PORT", DEFAULT_PORT)) + offset
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if sys.platform == "win32":
+                    # SO_REUSEADDR means something different on Windows: it
+                    # lets a SECOND socket bind a port another socket is
+                    # already listening on, and which one receives a given
+                    # connection is undefined. A bridge left over from an
+                    # earlier run then silently swallows requests meant for
+                    # this one, which presents as a connection that opens
+                    # and never answers. SO_EXCLUSIVEADDRUSE is the opposite
+                    # and the one we want: the bind fails, and the loop
+                    # below moves to the next port.
+                    s.setsockopt(socket.SOL_SOCKET,
+                                 getattr(socket, "SO_EXCLUSIVEADDRUSE", -5), 1)
+                else:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 s.bind(("127.0.0.1", port))
                 s.listen(8)
                 s.setblocking(False)
@@ -862,10 +876,21 @@ class Bridge(object):
         self.stopped = True
         if self.timer_id and getattr(self, "_user32", None):
             try:
-                self._user32.KillTimer(None, self.timer_id)
+                # The timer belongs to our message window, so it has to be
+                # killed on that window. KillTimer(None, id) only removes a
+                # thread timer and leaves a window timer running, which
+                # means an old bridge keeps ticking after being replaced.
+                self._user32.KillTimer(getattr(self, "_hwnd", None),
+                                       self.timer_id)
             except Exception:
                 pass
             self.timer_id = None
+        if getattr(self, "_hwnd", None) and getattr(self, "_user32", None):
+            try:
+                self._user32.DestroyWindow(self._hwnd)
+            except Exception:
+                pass
+            self._hwnd = None
         if self._cf_timer and self._cf:
             try:
                 self._cf.CFRunLoopTimerInvalidate(self._cf_timer)
