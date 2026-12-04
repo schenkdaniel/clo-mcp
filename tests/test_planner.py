@@ -181,3 +181,65 @@ def test_describe_piece_extent_gives_usable_ramp_heights():
     assert d["max_width"] == 310.0
     assert d["middle_y"] == 500.0
     assert d["near_bottom"] < d["middle"]
+
+
+# ---------------------------------------------------------------------------
+# Where a panel is split for a width change
+# ---------------------------------------------------------------------------
+
+# Outline of CLO 2026.2's women's trouser back (left), as reported.
+REAL_TROUSER_BACK = [
+    (60.29, 980.87), (30.28, 613.09), (0.82, 283.4), (32.38, 0.87),
+    (75.5, 4.77), (85.02, 4.63), (94.54, 4.48), (162.16, 5.82),
+    (171.68, 5.82), (181.21, 5.82), (250.75, 0.0), (257.6, 172.52),
+    (342.4, 305.07), (273.87, 613.72), (225.38, 981.14), (172.02, 980.1),
+    (99.92, 980.1),
+]
+
+
+def _real_back():
+    from clo_mcp.geometry import Pt
+    from clo_mcp.models import Piece
+    return Piece(index=2, name="back",
+                 outline=[Pt(x, y) for x, y in REAL_TROUSER_BACK], lines=[])
+
+
+def test_the_split_does_not_cut_through_a_dart_notch():
+    """The bounding-box centre of this panel is x = 171.6, which sits
+    between two waist notches 9.5mm apart. Splitting there stretched the
+    notch to 57mm when the panel was let out."""
+    from clo_mcp.planner import split_position
+
+    piece = _real_back()
+    split = split_position(piece)
+
+    n = len(piece.outline)
+    crossing = []
+    for i in range(n):
+        a, b = piece.outline[i], piece.outline[(i + 1) % n]
+        if min(a.x, b.x) < split < max(a.x, b.x):
+            crossing.append(((a.x - b.x) ** 2 + (a.y - b.y) ** 2) ** 0.5)
+
+    assert crossing, "a split must cross the outline somewhere"
+    assert min(crossing) > 30.0, (
+        "the split at x=%.1f crosses an edge only %.1f mm long"
+        % (split, min(crossing)))
+
+
+def test_the_split_stays_near_the_middle_of_the_panel():
+    from clo_mcp.planner import split_position
+
+    piece = _real_back()
+    xs = [p.x for p in piece.outline]
+    span = max(xs) - min(xs)
+
+    assert min(xs) + 0.35 * span <= split_position(piece) <= min(xs) + 0.65 * span
+
+
+def test_the_two_notch_points_end_up_on_the_same_side():
+    from clo_mcp.planner import classify_sides
+
+    sides = classify_sides(_real_back())
+
+    assert sides[7] == sides[8] == sides[9], (
+        "points 7, 8 and 9 are one dart's notches and must move together")

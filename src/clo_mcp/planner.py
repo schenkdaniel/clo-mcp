@@ -143,25 +143,70 @@ class Ramp:
         return Profile(((hi, 0.0), (lo, 1.0)))
 
 
-def classify_sides(piece: Piece) -> dict[int, str]:
-    """Label each outline point ``left``, ``right`` or ``centre``.
+def split_position(piece: Piece) -> float:
+    """The x at which a panel is divided into a left and a right half.
 
-    Split on the bounding box's vertical centreline.  This is right for a
-    roughly upright panel -- a trouser leg, a bodice front, a sleeve -- and
-    wrong for a piece that wraps back on itself, so callers that cannot assume
-    an upright panel should pass explicit point sets instead.
+    A width change moves the two halves apart, so every edge that crosses
+    the split is stretched by the full amount. The bounding box's centre is
+    the obvious place and the wrong one whenever it happens to fall inside
+    a short edge: on CLO's women's trouser back the centre lands between the
+    two notches of a waist dart, 9.5mm apart, and letting the panel out
+    would have stretched that notch to 57mm.
+
+    So look at the gaps between neighbouring point positions in the middle
+    of the panel, score each by the shortest edge that crosses it, and take
+    the one nearest the centre among those that score well. A long edge
+    absorbs the change; a notch does not.
     """
-    if len(piece.outline) < 3:
-        return {}
     min_x, _, max_x, _ = bbox(piece.outline)
     centre = (min_x + max_x) / 2.0
     span = max_x - min_x
-    dead = max(span * 0.02, EPS)
+    if span <= EPS:
+        return centre
+
+    lo, hi = min_x + 0.35 * span, min_x + 0.65 * span
+    xs = sorted({round(pt.x, 4) for pt in piece.outline})
+    n = len(piece.outline)
+    edges = [(piece.outline[i], piece.outline[(i + 1) % n]) for i in range(n)]
+
+    def shortest_crossing(x: float) -> float:
+        crossing = [
+            ((a.x - b.x) ** 2 + (a.y - b.y) ** 2) ** 0.5
+            for a, b in edges
+            if min(a.x, b.x) < x < max(a.x, b.x)
+        ]
+        return min(crossing) if crossing else float("inf")
+
+    candidates = [(a + b) / 2.0 for a, b in zip(xs, xs[1:])
+                  if b - a > EPS and lo <= (a + b) / 2.0 <= hi]
+    if not candidates:
+        return centre
+    best = max(shortest_crossing(x) for x in candidates)
+    if best == float("inf"):
+        good = candidates
+    else:
+        good = [x for x in candidates if shortest_crossing(x) >= 0.75 * best]
+    return min(good, key=lambda x: abs(x - centre))
+
+
+def classify_sides(piece: Piece) -> dict[int, str]:
+    """Label each outline point ``left``, ``right`` or ``centre``.
+
+    Split on a vertical line near the bounding box's centre, placed by
+    ``split_position`` so it does not cut through a short edge. This is
+    right for a roughly upright panel -- a trouser leg, a bodice front, a
+    sleeve -- and wrong for a piece that wraps back on itself, so callers
+    that cannot assume an upright panel should pass explicit point sets
+    instead.
+    """
+    if len(piece.outline) < 3:
+        return {}
+    split = split_position(piece)
     out: dict[int, str] = {}
     for i, p in enumerate(piece.outline):
-        if p.x < centre - dead:
+        if p.x < split - EPS:
             out[i] = "left"
-        elif p.x > centre + dead:
+        elif p.x > split + EPS:
             out[i] = "right"
         else:
             out[i] = "centre"
