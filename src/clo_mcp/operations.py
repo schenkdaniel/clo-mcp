@@ -40,6 +40,10 @@ from .topology import (
     plan_to_dict, verify_applied, violations_to_list,
 )
 
+# Steps for a drape when the caller did not say. Enough to settle a
+# trouser without making every edit feel slow.
+DEFAULT_SIMULATE_STEPS = 40
+
 CHECKPOINT_DIR = os.path.join(os.path.expanduser("~"), ".clo-mcp", "checkpoints")
 
 
@@ -1193,15 +1197,13 @@ class Session:
     def simulate(self, steps: int | None = None) -> dict[str, Any]:
         self.caps().require("simulate")
         module, fn = self.caps().resolve("simulate")
-        args = [steps] if steps is not None else []
-        try:
-            self.client.call(module, fn, *args, timeout=LONG_TIMEOUT)
-        except BridgeError as exc:
-            if steps is not None:
-                # Some builds take no argument.
-                self.client.call(module, fn, timeout=LONG_TIMEOUT)
-            else:
-                raise
+        # CLO 2026.2: Simulate(_steps: int). A bare call raises, so there is
+        # no such thing as "just simulate" -- a count is always needed. The
+        # earlier fallback had this backwards and only tried a bare call when
+        # a count had been given, which meant the default never worked at
+        # all. Try the count first, then bare, for builds that differ.
+        count = DEFAULT_SIMULATE_STEPS if steps is None else steps
+        self._call_variants(module, fn, (count,), (), timeout=LONG_TIMEOUT)
         self.fit_view()
         return {
             "ran": True,

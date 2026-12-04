@@ -19,7 +19,7 @@ from fixtures import LEG_POINTS, _SPANS, OUTSEAM, HEM, INSEAM, WAIST
 
 from clo_mcp.client import BridgeClient, BridgeError
 from clo_mcp.geometry import Pt, polyline_length
-from clo_mcp.operations import Session
+from clo_mcp.operations import DEFAULT_SIMULATE_STEPS, Session
 
 V11_SURFACE = {
     "pattern_api": [
@@ -54,6 +54,7 @@ class FakeClo(BridgeClient):
         }
         self.names = {0: "Trouser_Front_L", 1: "Trouser_Back_L"}
         self.simulated = 0
+        self.last_sim_steps = None
         self.written = []
         self.zoomed = 0
         self.dirty = False
@@ -206,7 +207,16 @@ class FakeClo(BridgeClient):
             self.written.append(path)
             return path
         if fn == "Simulate":
+            # Real signature is (_steps: int). A bare call raises, which is
+            # how clo_simulate's default shipped broken.
+            if len(args) != 1:
+                raise TypeError(
+                    "Simulate(): incompatible function arguments. The "
+                    "following argument types are supported:\n    1. "
+                    "(_steps: int) -> bool"
+                )
             self.simulated += 1
+            self.last_sim_steps = int(args[0])
             return None
         if fn == "ImportFileW":
             return True
@@ -1078,3 +1088,35 @@ def test_bridge_setup_force_rewrites_even_when_current(tmp_path, monkeypatch):
 
     assert out["already_running"] is False
     assert (tmp_path / "Documents" / "clo-mcp" / "clo_mcp_plugin.py").exists()
+
+
+def test_simulate_always_passes_a_step_count():
+    """CLO 2026.2's Simulate(_steps: int) raises on a bare call.
+
+    The default path used to send no argument and only fall back to a bare
+    call when a count *had* been given, so `clo_simulate()` with no
+    arguments could never succeed.
+    """
+    clo = FakeClo()
+    s = Session(client=clo)
+
+    out = s.simulate()
+
+    assert out["ran"] is True
+    assert clo.simulated == 1
+    assert clo.last_sim_steps == DEFAULT_SIMULATE_STEPS
+
+
+def test_simulate_honours_an_explicit_step_count():
+    clo = FakeClo()
+    Session(client=clo).simulate(steps=7)
+
+    assert clo.last_sim_steps == 7
+
+
+def test_a_bare_simulate_call_raises_in_the_fake_too():
+    """Guards the guard: if the fake ever accepts a bare call again, the
+    test above stops proving anything."""
+    clo = FakeClo()
+    with pytest.raises(Exception):
+        clo._dispatch("utility_api", "Simulate", [])
