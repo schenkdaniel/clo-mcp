@@ -1337,6 +1337,24 @@ class Session:
             }
         return out
 
+    def draft_garment(self, kind: str, **kwargs: Any) -> dict[str, Any]:
+        """Draft a whole garment, create it, sew it, place it and drape it."""
+        from . import building
+        return building.draft_garment(self, kind, **kwargs)
+
+    def build_garment(self, spec: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Build a garment described piece by piece."""
+        from . import building
+        return building.build_garment(self, spec, **kwargs)
+
+    def redraft(self, **kwargs: Any) -> dict[str, Any]:
+        from . import building
+        return building.redraft(self, **kwargs)
+
+    def undo(self) -> dict[str, Any]:
+        from . import building
+        return building.undo(self)
+
     def apply_plan(
         self,
         plan_id: str,
@@ -1485,6 +1503,10 @@ class Session:
             )
             return out
 
+        from .building import journal_add
+        journal_add("edit", plan.intent or "pattern edit",
+                    (out.get("checkpoint") or {}).get("path"),
+                    pieces=list(plan.piece_indices))
         out["view_fitted"] = self.fit_view()
         if simulate and self.caps().has("simulate"):
             out["simulation"] = self.simulate()
@@ -1510,9 +1532,72 @@ class Session:
         # 2026.2.180, where passing the path alone raises TypeError -- which
         # silently cost every edit its restore point until it was caught.
         self._call_variants(module, fn, (path, False), (path,))
-        return {"path": path, "via": f"{module}.{fn}",
-                "exists": os.path.exists(path),
-                "clears_unsaved_flag": True}
+        out = {"path": path, "via": f"{module}.{fn}",
+               "exists": os.path.exists(path),
+               "clears_unsaved_flag": True}
+        # A note of what the file holds, so a restore can be checked against
+        # it. One restored checkpoint turned out to hold damaged panels and
+        # nothing said so.
+        manifest = self._manifest()
+        if manifest is not None:
+            try:
+                with open(path + ".json", "w", encoding="utf-8") as fh:
+                    json.dump(manifest, fh)
+                out["pieces"] = len(manifest)
+            except OSError:
+                pass
+        return out
+
+    def _manifest(self) -> list[dict[str, Any]] | None:
+        """Name, point count and size of every piece, for checking a restore."""
+        try:
+            scene = self._scene()
+        except (BridgeError, RuntimeError, KeyError, ValueError):
+            return None
+        rows = []
+        for p in scene.pieces:
+            if not p.outline:
+                continue
+            x0, y0, x1, y1 = bbox(p.outline)
+            rows.append({"name": p.name, "points": len(p.outline),
+                         "width_mm": round(x1 - x0, 1),
+                         "height_mm": round(y1 - y0, 1)})
+        return rows
+
+    def _verify_restore(self, path: str) -> dict[str, Any]:
+        now = self._manifest()
+        if now is None:
+            return {"verified": None, "note": "could not read the scene back"}
+        out: dict[str, Any] = {"pieces": len(now)}
+        try:
+            with open(path + ".json", "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+        except (OSError, ValueError):
+            out["verified"] = None
+            out["note"] = ("no record of what this checkpoint held, so the "
+                           "pieces are listed but not checked")
+            out["contents"] = now
+            return out
+        diffs = []
+        if len(saved) != len(now):
+            diffs.append(f"{len(saved)} pieces were saved, {len(now)} came back")
+        for i, (a, b) in enumerate(zip(saved, now)):
+            if a.get("points") != b.get("points"):
+                diffs.append(f"piece {i} ({a.get('name')}): {a.get('points')} "
+                             f"points saved, {b.get('points')} now")
+            elif (abs(a.get("width_mm", 0) - b.get("width_mm", 0)) > 1.0
+                  or abs(a.get("height_mm", 0) - b.get("height_mm", 0)) > 1.0):
+                diffs.append(
+                    f"piece {i} ({a.get('name')}): saved "
+                    f"{a.get('width_mm')} x {a.get('height_mm')} mm, now "
+                    f"{b.get('width_mm')} x {b.get('height_mm')} mm")
+        out["verified"] = not diffs
+        if diffs:
+            out["differences"] = diffs
+            out["advice"] = ("the restored scene does not match what was "
+                             "saved; do not build on it. Try an earlier "
+                             "checkpoint.")
+        return out
 
     def restore(self, path: str) -> dict[str, Any]:
         """Reopen a checkpoint. Replaces the current scene."""
@@ -1523,6 +1608,7 @@ class Session:
                 self._call_variants(module, fn, (path,), (path, False))
                 out = {"restored": path, "via": f"{module}.{fn}",
                        "view_fitted": self.fit_view()}
+                out["check"] = self._verify_restore(path)
                 if settled:
                     out.update(settled)
                 return out

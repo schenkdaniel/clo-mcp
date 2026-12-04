@@ -186,6 +186,154 @@ def clo_plan_garment_change(
 
 
 @mcp.tool()
+def clo_draft_garment(
+    kind: str,
+    style: str | None = None,
+    options: dict | None = None,
+    create: bool = True,
+    replace: bool = True,
+    simulate_steps: int | None = None,
+) -> Any:
+    """Make a whole garment from nothing: draft, create, sew, place, drape.
+
+    This is the tool for "make me a ..." when no library garment is the right
+    starting point. kind is brief, skirt, top, dress, shorts or trousers, or
+    an everyday name for one: thong, miniskirt, pencil skirt, tank, cami,
+    crop top, tee, slip dress, hot pants, jeans, leggings.
+
+    style takes the designer's own words -- "very low thong", "maxi flared",
+    "oversized long sleeve", "wide leg low rise". Words that were not
+    understood come back with the list that is. options sets the same things
+    as numbers when a word is not precise enough (front_drop_mm, drop_mm,
+    length, neck_depth_mm, strap_mm, ease_mm, inseam_mm, fabric ...); call
+    clo_vocabulary to see what each word sets.
+
+    The garment is sized from the loaded avatar's own measurements, so load
+    an avatar first. It replaces the pieces in the scene unless replace is
+    false, which adds it alongside them (a top over a skirt); the scene is
+    checkpointed first either way.
+
+    Read the result: on_body false means the drape slid off and the advice
+    says why. Then call clo_look. To change the garment afterwards use
+    clo_redraft, not this.
+    """
+    return _guard(
+        session.draft_garment, kind, style=style, options=options,
+        create=create, replace=replace, simulate_steps=simulate_steps,
+    )
+
+
+@mcp.tool()
+def clo_redraft(
+    style: str | None = None,
+    options: dict | None = None,
+    simulate_steps: int | None = None,
+) -> Any:
+    """Change the garment last made with clo_draft_garment and rebuild it.
+
+    This is how "a bit lower", "make it longer", "wider straps" work on a
+    drafted garment: give only what changes, as style words or as options,
+    and everything else is kept. For "a bit" with no number, move the option
+    by about 10-15% of its current value (the current options come back in
+    every result and in clo_history).
+
+    Not for garments opened from the library or edited by hand in CLO; those
+    are changed with clo_plan_garment_change and clo_plan_fit_change.
+    """
+    return _guard(session.redraft, style=style, options=options,
+                  simulate_steps=simulate_steps)
+
+
+@mcp.tool()
+def clo_build_garment(
+    spec: dict,
+    replace: bool = True,
+    simulate_steps: int | None = None,
+) -> Any:
+    """Build a garment no recipe covers, described piece by piece.
+
+    Use clo_draft_garment when it has the garment. This is for everything
+    else: you design the pieces, this creates, sews, places and drapes them
+    with the same checks.
+
+    spec = {"kind": "cape", "fabric": "wool", "worn_above_h": 1100,
+      "pieces": [{"name": "front",
+                  "edges": [{"name": "hem", "start": [-200, 0]},
+                            {"name": "side_r", "start": [200, 0],
+                             "curve": [[230, 150]]},
+                            {"name": "waist", "start": [180, 300]},
+                            {"name": "side_l", "start": [-180, 300],
+                             "curve": [[-230, 150]]}],
+                  "place": {"cylinder": "Body_Front_Center_5", "around": 50,
+                            "top_h": 1120}}, ...],
+      "seams": [{"a": "front.side_r", "b": "back.side_l"}, ...],
+      "elastic": [{"piece": "front", "edge": "waist", "ratio": 90}]}
+
+    Rules that make it work:
+    - millimetres, y up, each piece in its own coordinates (x = 0 on its
+      centre line is conventional).
+    - list a piece's edges anticlockwise as seen from OUTSIDE the garment:
+      along the bottom left to right, up the right side, back across the top,
+      down the left. An edge runs from its start to the next edge's start;
+      curve points are passed through in order.
+    - seen from outside, the right side of a front piece is the wearer's
+      left, and the right side of a back piece is the wearer's right. So a
+      side seam is front.side_r to back.side_l.
+    - place.cylinder is any arrangement point on the right body part
+      (Body_Front_Center_5 for the torso and hips, Leg_Front_L, Leg_Back_R,
+      Arm_Outside_1_L ...). around is the position round it in percent --
+      on the torso 50 is centre front and 0 centre back; leave it null to
+      keep the named point's own. top_h is the barefoot height in mm of the
+      piece's top edge; get body heights from clo_run_python with
+      utility_api.GetAvatarMeasurements(0).
+    - worn_above_h is the height the garment's top must stay above to count
+      as worn, so a fall is caught.
+    - anything hanging from a band below the waist needs the band shorter
+      than the body there (about 0.83 of it in jersey) and the back taller
+      than the front, or it slides off.
+
+    The spec is checked before anything is created: seams must match in
+    length within 2 mm (give ease_mm on a seam meant to differ).
+    """
+    return _guard(session.build_garment, spec, replace=replace,
+                  simulate_steps=simulate_steps)
+
+
+@mcp.tool()
+def clo_vocabulary(kind: str | None = None) -> Any:
+    """What the style words mean for clo_draft_garment and clo_redraft.
+
+    With no kind it lists the garments and the words each understands. With
+    a kind it gives the options every word sets, which is how to find the
+    number behind a word before nudging it.
+    """
+    from .building import vocabulary
+    return _guard(vocabulary, kind)
+
+
+@mcp.tool()
+def clo_history(limit: int = 15) -> Any:
+    """What has been drafted and edited so far, most recent last.
+
+    Each entry has what was done, the options used and the checkpoint from
+    just before it. Read this to work out what "the last change" or "like
+    before" refers to.
+    """
+    from .building import history
+    return _guard(history, limit)
+
+
+@mcp.tool()
+def clo_undo() -> Any:
+    """Go back to just before the most recent draft or edit.
+
+    Reopens the checkpoint saved before it, replacing the current scene, and
+    checks that what came back matches what was saved.
+    """
+    return _guard(session.undo)
+
+
+@mcp.tool()
 def clo_draft_block(
     kind: str,
     size: str | None = None,
