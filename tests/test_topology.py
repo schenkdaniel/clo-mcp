@@ -242,3 +242,44 @@ def test_violation_reads_cleanly():
     from clo_mcp.topology import Violation
     v = Violation("seam_length_mismatch", BLOCK, "off by 4 mm", 3)
     assert str(v) == "[block] seam_length_mismatch (piece 3): off by 4 mm"
+
+
+def test_a_pointed_corner_does_not_count_as_exhausted_width():
+    """Every trouser panel has a corner where it measures zero width.
+
+    Testing the resulting width alone flagged that corner on any plan,
+    reporting "0.0 mm wide, down from 0.0 mm" and blocking perfectly good
+    widening edits on real CLO blocks.
+    """
+    from clo_mcp.models import Piece
+    # A triangle: full width at the base, a point at the top.
+    before = Piece(index=0, name="wedge",
+                   outline=[Pt(0, 0), Pt(200, 0), Pt(100, 400)], lines=[])
+    # Widen it. The apex stays a point; nothing is narrowed anywhere.
+    plan = EditPlan(intent="widen", moves=[
+        PointMove(0, 0, Pt(0, 0), Pt(-40, 0)),
+        PointMove(0, 1, Pt(200, 0), Pt(240, 0)),
+    ])
+
+    found = check_plan(scene_of(before), plan)
+
+    assert not [v for v in found if v.kind == "width_exhausted"], (
+        "widening a piece must not be blocked by its own pointed corner")
+
+
+def test_genuinely_exhausted_width_is_still_blocked():
+    """The check must still catch the case it exists for."""
+    from clo_mcp.models import Piece
+    before = Piece(index=0, name="panel",
+                   outline=[Pt(0, 0), Pt(200, 0), Pt(200, 400), Pt(0, 400)],
+                   lines=[])
+    # Pull both sides almost together at the top edge.
+    plan = EditPlan(intent="over-narrow", moves=[
+        PointMove(0, 2, Pt(200, 400), Pt(101, 400)),
+        PointMove(0, 3, Pt(0, 400), Pt(99, 400)),
+    ])
+
+    found = check_plan(scene_of(before), plan)
+
+    assert [v for v in found if v.kind == "width_exhausted"], (
+        "a panel narrowed to nothing must still be caught")

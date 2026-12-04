@@ -587,6 +587,13 @@ def _check_width_survives(
             w1 = width_at(after.outline, y)
             if w0 is None or w1 is None:
                 continue
+            # Only a sample the edit actually narrowed can be exhausted.
+            # Every piece with a pointed corner measures zero width at that
+            # corner's height, before and after, so testing w1 alone blocks
+            # every widening plan on an ordinary trouser panel with the
+            # nonsense "0.0 mm wide, down from 0.0 mm".
+            if w1 >= w0 - EPS:
+                continue
             if w1 < MIN_WIDTH_MM and (worst is None or w1 < worst[2]):
                 worst = (y, w0, w1)
         if worst is not None:

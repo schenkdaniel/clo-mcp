@@ -482,6 +482,16 @@ that, restart Claude Desktop fully, and `clo_status` should answer.
 git pull
 ```
 
-Then restart Claude Desktop. The CLO-side plugin is written out by
-`clo_bridge_setup`, so after pulling a change to `plugin/`, run that tool
-once and re-run the Claude Bridge script in CLO.
+Then restart Claude Desktop for anything under `src/`.
+
+A change under `plugin/` needs one more step, because **CLO caches the
+plug-in script after its first load**. Clicking the menu entry again
+re-runs the cached module, not the file on disk. Use
+`Plugins -> Refresh Plug-in` first, then `Plugins -> Plug-in -> Claude
+Bridge`. `clo_status` reports `plugin_version`, so you can confirm which
+one is actually loaded rather than assuming.
+
+Registering the plug-in from the clone (`<repo>\plugin\clo_mcp_plugin.py`)
+rather than a copy means a pull is all that reaches CLO. Note that the
+registration does not always survive a CLO restart: if `Plugins -> Plug-in`
+is greyed out, add it again through Plug-in Manager.
