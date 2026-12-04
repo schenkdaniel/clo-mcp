@@ -392,3 +392,96 @@ MIT — see [LICENSE](LICENSE).
 Contains no CLO code and no part of the CLO SDK. Not affiliated with or
 endorsed by CLO Virtual Fashion Inc., who own the CLO name. You need your own
 CLO licence to use this.
+
+## Developing against a clone
+
+Running from a clone instead of an installed `.mcpb` means a `git pull` and
+a Claude Desktop restart picks up new code, with no rebuild or reinstall.
+
+### 1. Clone it
+
+```powershell
+git clone https://github.com/schenkdaniel/clo-mcp.git
+cd clo-mcp
+```
+
+### 2. Find what you have
+
+```powershell
+py -0p                 # every installed Python, with full paths
+where.exe uv           # uv, if you have it
+```
+
+`uv` is the better choice: it installs the `mcp` dependency itself from
+`pyproject.toml`, and it is what the bundle uses, so behaviour matches what
+other people get. `winget install astral-sh.uv` if it is missing.
+
+**It must be a Windows Python or uv, not one inside WSL.** The bridge
+hands off through a file in your Windows user profile and a socket on
+Windows `localhost`; WSL has its own filesystem and its own network
+namespace, so a WSL interpreter will not find CLO. Anything under
+`/mnt/c/...` or reported by `wsl` is the wrong one.
+
+Avoid `C:\Users\<you>\AppData\Local\Microsoft\WindowsApps\python.exe`
+as well. That is a Store stub, not an interpreter.
+
+### 3. Point Claude Desktop at it
+
+With `uv` (recommended):
+
+```json
+{
+  "mcpServers": {
+    "clo": {
+      "command": "uv",
+      "args": ["run", "--directory", "C:\\path\\to\\clo-mcp", "entry.py"]
+    }
+  }
+}
+```
+
+With a Python interpreter directly — run
+`<that python.exe> -m pip install "mcp>=1.2,<3"` first:
+
+```json
+{
+  "mcpServers": {
+    "clo": {
+      "command": "C:\\Users\\you\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "args": ["C:\\path\\to\\clo-mcp\\entry.py"]
+    }
+  }
+}
+```
+
+Backslashes must be doubled in JSON, or use forward slashes.
+
+### 4. Mind which config file the app actually reads
+
+Settings -> Developer -> Edit Config opens the file, but on a Windows
+install from `claude.ai/download` the app is packaged as MSIX, which
+virtualises `%APPDATA%`. The button can open a file the app never reads,
+and then the server silently never appears -- no error, no log.
+
+Check both:
+
+```powershell
+$plain = "$env:APPDATA\Claude\claude_desktop_config.json"
+$msix  = "$env:LOCALAPPDATA\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json"
+foreach ($p in @($plain, $msix)) {
+  if (Test-Path $p) { "FOUND   $p" } else { "absent  $p" }
+}
+```
+
+If both exist, the one under `Packages\...` is the one that counts. Edit
+that, restart Claude Desktop fully, and `clo_status` should answer.
+
+### 5. Iterating
+
+```powershell
+git pull
+```
+
+Then restart Claude Desktop. The CLO-side plugin is written out by
+`clo_bridge_setup`, so after pulling a change to `plugin/`, run that tool
+once and re-run the Claude Bridge script in CLO.
