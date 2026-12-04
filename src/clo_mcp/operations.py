@@ -18,8 +18,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import time
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -37,6 +39,40 @@ from .topology import (
 )
 
 CHECKPOINT_DIR = os.path.join(os.path.expanduser("~"), ".clo-mcp", "checkpoints")
+
+
+def find_plugin_file() -> Path:
+    """Locate the in-CLO plug-in, however this package was installed.
+
+    After a pip install it lands inside the package as ``bridge_plugin.py``;
+    in a checkout or an unpacked bundle it is at ``plugin/`` beside the source.
+    """
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parent / "bridge_plugin.py",
+        here.parents[2] / "plugin" / "clo_mcp_plugin.py",
+        here.parents[1] / "plugin" / "clo_mcp_plugin.py",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    raise RuntimeError(
+        "could not find the CLO plug-in file in this installation. Looked in:\n"
+        + "\n".join(f"  {c}" for c in candidates)
+    )
+
+
+def _documents_dir() -> Path:
+    """Somewhere the user can actually find in a file picker."""
+    profile = os.environ.get("USERPROFILE")
+    if profile:
+        docs = Path(profile) / "Documents"
+        if docs.is_dir():
+            return docs
+    docs = Path(os.path.expanduser("~")) / "Documents"
+    if docs.is_dir():
+        return docs
+    return Path(os.path.expanduser("~")) / ".clo-mcp"
 
 
 @dataclass
@@ -88,6 +124,52 @@ class Session:
         if missing_core:
             out["warning"] = caps.explain_missing(missing_core)
         return out
+
+    def bridge_setup(self) -> dict[str, Any]:
+        """Put the plug-in somewhere findable and give the exact clicks.
+
+        The one step that cannot be automated: CLO only loads a plug-in a
+        person has registered through its own Plug-in Manager. So the least we
+        can do is place the file where a file picker will find it and name the
+        path, rather than leaving someone hunting through site-packages.
+        """
+        if self.client.available():
+            try:
+                self.client.request("ping")
+                return {
+                    "already_running": True,
+                    "message": "The CLO bridge is already running -- nothing "
+                               "to set up. Try clo_status.",
+                }
+            except BridgeError:
+                pass
+
+        source = find_plugin_file()
+        target_dir = _documents_dir() / "clo-mcp"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / "clo_mcp_plugin.py"
+        shutil.copyfile(source, target)
+
+        return {
+            "already_running": False,
+            "plugin_file": str(target),
+            "steps": [
+                "Open CLO 3D.",
+                "In the top menu, click the Plugin tab, then Plug-in Manager.",
+                "Click + ADD.",
+                f"In the file picker, paste this path and open it: {target}",
+                "Give it a name (anything, e.g. 'Claude bridge') and click OK.",
+                "Launch it from the Plugin tab. A message appears saying it is "
+                "listening on 127.0.0.1.",
+                "Come back here and ask me to check the connection.",
+            ],
+            "note": (
+                "On CLO V10.0.0 and later this is a one-time job -- registered "
+                "Python plug-ins load automatically every time CLO starts. On "
+                "older builds, launch it from the Plugin tab each session."
+            ),
+            "copied_from": str(source),
+        }
 
     def scene(self, detail: bool = False) -> dict[str, Any]:
         """List the pieces, with enough to decide which ones a request means."""

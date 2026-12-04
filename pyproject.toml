@@ -20,5 +20,10 @@ clo-mcp = "clo_mcp.server:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/clo_mcp"]
 
+# The in-CLO plug-in ships inside the package so clo_bridge_setup can find it
+# after a pip install, while the repo keeps one copy of it at plugin/.
+[tool.hatch.build.targets.wheel.force-include]
+"plugin/clo_mcp_plugin.py" = "clo_mcp/bridge_plugin.py"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

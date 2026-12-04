@@ -41,6 +41,19 @@ def clo_status() -> Any:
 
 
 @mcp.tool()
+def clo_bridge_setup() -> Any:
+    """Set up the CLO side of the connection.
+
+    Copies the plug-in CLO needs into the user's Documents folder and returns
+    the exact path and the numbered clicks to register it. Use this whenever
+    someone is connecting CLO for the first time, or when clo_status says the
+    bridge is not running. Read the steps out to them one at a time rather
+    than dumping the list.
+    """
+    return _guard(session.bridge_setup)
+
+
+@mcp.tool()
 def clo_scene(detail: bool = False) -> Any:
     """List the pattern pieces in the open project.
 

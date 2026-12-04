@@ -1,156 +1,90 @@
 # clo-mcp
 
-Drive CLO 3D from Claude: describe a fit problem in words, get a pattern edit
-that is checked before it touches your file.
+Tell Claude what is wrong with how a garment fits, and it edits the pattern in
+CLO 3D.
 
-```
-"the legs are too wide below the knee, take 20mm out of each"
-  -> finds the leg panels                      (GetPatternOnBodyDetails)
-  -> measures them                             (GetPatternLineInfo, outline points)
-  -> plans the point moves, ramped from the knee down
-  -> checks seams still match, nothing inverts, no piece runs out of width
-  -> saves a restore point
-  -> applies, re-reads the geometry, proves every point landed
-  -> simulates and sends back a snapshot
-```
+> **"the legs are too wide below the knee, take 20mm out of each"**
+>
+> Claude finds the leg panels, measures them, works out which points to move,
+> checks the change will not break any seam, saves a restore point, makes the
+> edit, confirms it actually landed, re-runs the simulation and shows you the
+> result.
 
-Windows. Needs your own CLO licence.
+You watch all of it happen in CLO as it works.
 
-## Why another one
+---
 
-There are already six or so CLO MCP servers. They mostly cannot do the thing
-above, for two reasons:
+## What you need
 
-1. **They were built against CLO 2025.x.** The functions that let you read
-   where a pattern's points *are* — `GetPatternOutlinePoints`,
-   `GetPatternLineInfo`, `GetPatternOnBodyDetails` — only arrived in CLO API
-   **V11.0.0 (Aug 2026)**. `MovePatternPoint` arrived in V8.0.3 and had a real
-   bug until V9.0.0, which is why one server explicitly refuses to expose it.
-   Without the readers you can only create pattern pieces, not edit them.
-2. **They expose one thin tool per API call.** One has 170. That burns the
-   model's attention, and anything unwrapped stays unreachable.
+- **Windows** — CLO 3D is a Windows application and this has to run alongside it
+- **CLO 3D**, with your own licence
+- **Claude Desktop** — [download here](https://claude.ai/download)
 
-This one assumes V11, degrades honestly on older builds, and exposes a dozen
-tools pitched at intents rather than at API calls.
+That is it. You do not need to know how to code, and you do not need to use a
+terminal.
 
-The part none of the others have is the **invariants layer**. CLO will happily
-move a point anywhere and will not mention that you just made the front
-outseam 12 mm shorter than the back one. You find out when the seam refuses to
-sew. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+## Setting it up
 
-## Install
+### Step 1 — install the extension
 
-```bash
-git clone https://github.com/schenkdaniel/clo-mcp
-cd clo-mcp
-pip install -e .
-```
+1. Download **`clo-mcp.mcpb`** from the
+   [Releases page](https://github.com/schenkdaniel/clo-mcp/releases).
+2. Double-click it. Claude Desktop opens and offers to install it.
+3. Click **Install**.
 
-Register the bridge inside CLO, once:
+### Step 2 — connect CLO
 
-1. **Plugin** tab → **Plug-in Manager** → **+ ADD**
-2. pick `plugin/clo_mcp_plugin.py`, name it, OK
+Open CLO 3D, then in Claude Desktop just type:
 
-On CLO **V10.0.0+** registered Python plug-ins auto-load at startup, so after
-this you never paste a script again. On older builds, launch it from the
-Plugin tab each session (or `Edit > Python Script`). You should see:
+> set up the CLO bridge
 
-```
-[clo-mcp] listening on 127.0.0.1:9877 (protocol 2)
-[clo-mcp] CLO stays usable; requests run between UI events.
-```
+Claude copies a small file into your **Documents** folder and talks you
+through registering it in CLO — it is five clicks inside CLO's Plugin menu,
+and Claude gives you the exact path to paste so you are not hunting for it.
 
-Then point Claude at it. Either surface works, because both run on your own
-machine.
+When that is done, type:
 
-**Claude Code:**
+> check the CLO connection
 
-```bash
-claude mcp add clo3d -- clo-mcp
-```
+If it says connected, you are finished. **On CLO version 10 and later this is
+a one-time job** — after this, the connection comes up by itself whenever you
+open CLO.
 
-**Claude Desktop:** Settings -> Developer -> Edit Config, then add this and
-restart Claude Desktop.
+## Using it
 
-Find your interpreter first:
+Open a project in CLO and describe the problem in plain language:
 
-```cmd
-python -c "import sys; print(sys.executable)"
-```
+> the thigh is too tight, let it out 15mm but leave the waist alone
 
-```json
-{
-  "mcpServers": {
-    "clo3d": {
-      "command": "C:\\full\\path\\to\\python.exe",
-      "args": ["-m", "clo_mcp.server"]
-    }
-  }
-}
-```
+> these jeans are too wide all the way down — take an inch off each leg
 
-This form is the one to prefer: it has no dependency on PATH, which is where
-Windows setups usually come unstuck. `pip install -e .` also creates a
-`clo-mcp.exe` if you would rather point straight at that --
+> measure the front panel for me
 
-```json
-{
-  "mcpServers": {
-    "clo3d": {
-      "command": "C:\\path\\to\\your\\venv\\Scripts\\clo-mcp.exe"
-    }
-  }
-}
-```
+> what pieces are in this project?
 
--- and `where clo-mcp` will find it. If that prints nothing, its Scripts
-folder is not on your PATH, so use the `python -m` form above rather than
-fixing PATH.
+Two things worth knowing:
 
-Either way, check the server starts before wiring it in:
+**Nothing changes until you say so.** When you ask for a fit change, Claude
+first shows you what it would do — the width at several heights, before and
+after — and waits. Nothing has touched your file at that point.
 
-```cmd
-python -m clo_mcp.server
-```
+**It saves a restore point before every edit.** If you dislike the result, ask
+Claude to restore the checkpoint.
 
-It should sit there silently, which is correct -- it is an stdio server
-waiting for a client. `ModuleNotFoundError: mcp` means the install did not
-take; `ModuleNotFoundError: clo_mcp` means you are in the wrong Python.
-Ctrl-C to quit.
+## If something goes wrong
 
-**Not claude.ai.** Custom connectors on the website are brokered from
-Anthropic's cloud and need a public HTTPS URL on port 443. This server has to
-run on the same machine as CLO -- it talks to the bridge on `127.0.0.1` and
-reads the token out of `~/.clo-mcp/bridge.json` -- so there is nothing for the
-website to connect to. Exposing it publicly would hand anyone who found it
-arbitrary Python execution inside your CLO. Don't.
-
-**Install into Windows Python, not WSL.** CLO is a Windows application and the
-bridge listens on Windows' loopback, writing its token to your Windows home
-directory. A server running under WSL is in a different home directory and on
-a different loopback, so it will not find the bridge.
-
-Start with `clo_status` — it reports your CLO version, what it can do, and for
-anything missing, which CLO release added it.
-
-## Tools
-
-| Tool | What it does |
+| What you see | What it means |
 |---|---|
-| `clo_status` | bridge health, CLO version, capability report |
-| `clo_scene` | pieces with names, body regions, extents, seam groups |
-| `clo_measure` | widths down a piece and every seam length |
-| `clo_plan_fit_change` | propose an edit and check it — **touches nothing** |
-| `clo_apply_plan` | commit a plan, then prove it landed |
-| `clo_checkpoint` / `clo_restore` | restore points, since the API has no undo |
-| `clo_simulate` | run the cloth sim |
-| `clo_look` | snapshot the 3D and 2D windows |
-| `clo_api_search` | search the functions your build actually has |
-| `clo_run_python` | escape hatch, modules pre-imported |
+| "The CLO bridge is not running" | CLO is closed, or the plug-in has not been launched. Open CLO, then ask Claude to set up the bridge again. |
+| "CLO did not answer in 30s" | Something is waiting for a click inside CLO. Switch to CLO, close any dialog box, and try again. |
+| "This CLO build cannot do what that needs" | Your CLO is too old for pattern editing. Claude will tell you which version added what. CLO 2026.2 or newer is what you want. |
+| Claude says the edit did not land | CLO ignored it. Your file is untouched and the restore point is named in the reply. Nothing is broken. |
+| It refuses a change | It found a real problem — a seam that would not close, or more width taken out than the piece has. Ask it to explain. |
 
-Editing is deliberately two calls. A plan comes back with the predicted widths
-before and after and a list of violations; nothing reaches CLO until you call
-`clo_apply_plan`.
+Anything else, [open an issue](https://github.com/schenkdaniel/clo-mcp/issues)
+and say what you asked for and what came back.
+
+---
 
 ## What it will refuse to do
 
@@ -201,6 +135,111 @@ Mine:
 - The grading path (`SetPatternPointsGradingPositionOffsets`, V11.0.1) is
   detected but not yet used; point moves are the current mechanism.
 
+---
+
+# For developers
+
+## Why another one
+
+There are already six or so CLO MCP servers. They mostly cannot do the thing
+above, for two reasons:
+
+1. **They were built against CLO 2025.x.** The functions that let you read
+   where a pattern's points *are* — `GetPatternOutlinePoints`,
+   `GetPatternLineInfo`, `GetPatternOnBodyDetails` — only arrived in CLO API
+   **V11.0.0 (Aug 2026)**. `MovePatternPoint` arrived in V8.0.3 and had a real
+   bug until V9.0.0, which is why one server explicitly refuses to expose it.
+   Without the readers you can only create pattern pieces, not edit them.
+2. **They expose one thin tool per API call.** One has 170. That burns the
+   model's attention, and anything unwrapped stays unreachable.
+
+This one assumes V11, degrades honestly on older builds, and exposes a dozen
+tools pitched at intents rather than at API calls.
+
+The part none of the others have is the **invariants layer**. CLO will happily
+move a point anywhere and will not mention that you just made the front
+outseam 12 mm shorter than the back one. You find out when the seam refuses to
+sew. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `clo_status` | bridge health, CLO version, capability report |
+| `clo_scene` | pieces with names, body regions, extents, seam groups |
+| `clo_measure` | widths down a piece and every seam length |
+| `clo_plan_fit_change` | propose an edit and check it — **touches nothing** |
+| `clo_apply_plan` | commit a plan, then prove it landed |
+| `clo_checkpoint` / `clo_restore` | restore points, since the API has no undo |
+| `clo_simulate` | run the cloth sim |
+| `clo_look` | snapshot the 3D and 2D windows |
+| `clo_api_search` | search the functions your build actually has |
+| `clo_run_python` | escape hatch, modules pre-imported |
+
+Editing is deliberately two calls. A plan comes back with the predicted widths
+before and after and a list of violations; nothing reaches CLO until you call
+`clo_apply_plan`.
+
+## Install from source
+
+```bash
+git clone https://github.com/schenkdaniel/clo-mcp
+cd clo-mcp
+pip install -e .
+```
+
+Register `plugin/clo_mcp_plugin.py` in CLO: **Plugin** tab -> **Plug-in
+Manager** -> **+ ADD**. On CLO V10.0.0+ registered Python plug-ins auto-load
+at startup.
+
+**Claude Code:**
+
+```bash
+claude mcp add clo3d -- clo-mcp
+```
+
+**Claude Desktop, by hand** (the `.mcpb` bundle is the easier route):
+Settings -> Developer -> Edit Config. Find your interpreter with
+`python -c "import sys; print(sys.executable)"`, then:
+
+```json
+{
+  "mcpServers": {
+    "clo3d": {
+      "command": "C:\\full\\path\\to\\python.exe",
+      "args": ["-m", "clo_mcp.server"]
+    }
+  }
+}
+```
+
+Prefer this form over the `clo-mcp.exe` entry point: it has no dependency on
+PATH, which is where Windows setups usually come unstuck. Check it starts
+before wiring it in with `python -m clo_mcp.server` — it should sit there
+silently, which is correct for an stdio server. `ModuleNotFoundError: mcp`
+means the install did not take; `ModuleNotFoundError: clo_mcp` means you are
+in the wrong Python.
+
+**Install into Windows Python, not WSL.** The bridge listens on Windows'
+loopback and writes its token to your Windows home directory, so a server
+under WSL will not find it.
+
+**Not claude.ai.** Custom connectors on the website are brokered from
+Anthropic's cloud and need a public HTTPS URL on port 443. This has to run on
+the same machine as CLO, so there is nothing for the website to connect to.
+Exposing it publicly would hand anyone who found it arbitrary Python
+execution inside your CLO. Don't.
+
+## Building the bundle
+
+```bash
+python scripts/build_bundle.py      # -> dist/clo-mcp.mcpb
+```
+
+Or with the official tool, `npx @anthropic-ai/mcpb pack`. The bundle uses the
+`uv` server type, so dependencies resolve on first run and the user needs no
+Python install of their own.
+
 ## Development
 
 ```bash
@@ -208,10 +247,14 @@ pip install -e '.[dev]'
 pytest
 ```
 
-91 tests, none of which need CLO. The geometry, invariants and planner are
-pure functions, and the bridge and the full tool stack are tested against
-fakes — including a fake that reports success while silently ignoring every
-edit, which is the failure mode that matters most.
+94 tests, none of which need CLO. The geometry, invariants and planner are
+pure functions, and the bridge and full tool stack are tested against fakes —
+including a fake that reports success while silently ignoring every edit,
+which is the failure mode that matters most.
+
+Architecture and the reasoning behind it:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+CLO API traps and version history: [docs/CLO_API_NOTES.md](docs/CLO_API_NOTES.md).
 
 ## Security
 

@@ -1,0 +1,50 @@
+{
+  "manifest_version": "0.4",
+  "name": "clo-mcp",
+  "display_name": "CLO 3D",
+  "version": "0.1.0",
+  "description": "Describe a garment fit problem in words and have the pattern edited in CLO 3D.",
+  "long_description": "Connects Claude to CLO 3D so you can say what is wrong with a fit -- \"the legs are too wide below the knee\" -- and have the pattern pieces measured, edited and re-simulated.\n\nEvery edit is checked before it touches your file. It will refuse a change that would leave a seam unable to close, turn a piece inside out, or take out more width than a piece has. It saves a restore point first, and after editing it re-measures the geometry to confirm the change actually landed, because CLO often reports success without doing anything.\n\nRequires CLO 3D on Windows with your own licence, and a one-time plug-in registration inside CLO. Ask Claude to \"set up the CLO bridge\" after installing and it will walk you through it.",
+  "author": {
+    "name": "Dan Schenk",
+    "url": "https://github.com/schenkdaniel"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/schenkdaniel/clo-mcp.git"
+  },
+  "homepage": "https://github.com/schenkdaniel/clo-mcp",
+  "documentation": "https://github.com/schenkdaniel/clo-mcp#readme",
+  "support": "https://github.com/schenkdaniel/clo-mcp/issues",
+  "icon": "icon.png",
+  "license": "MIT",
+  "keywords": ["clo3d", "fashion", "pattern-making", "garment", "3d"],
+  "server": {
+    "type": "uv",
+    "entry_point": "entry.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": ["run", "--directory", "${__dirname}", "entry.py"]
+    }
+  },
+  "tools": [
+    {"name": "clo_status", "description": "Check the CLO connection and what this CLO build supports"},
+    {"name": "clo_bridge_setup", "description": "Put the CLO plug-in somewhere easy and explain how to register it"},
+    {"name": "clo_scene", "description": "List the pattern pieces in the open project"},
+    {"name": "clo_measure", "description": "Measure a piece's widths and seam lengths"},
+    {"name": "clo_plan_fit_change", "description": "Propose a fit change and check it without altering anything"},
+    {"name": "clo_apply_plan", "description": "Apply a checked plan and confirm it landed"},
+    {"name": "clo_checkpoint", "description": "Save a restore point"},
+    {"name": "clo_restore", "description": "Reopen a restore point"},
+    {"name": "clo_simulate", "description": "Run the cloth simulation"},
+    {"name": "clo_look", "description": "Snapshot the 3D and 2D windows"},
+    {"name": "clo_api_search", "description": "Search the CLO API functions this build has"},
+    {"name": "clo_run_python", "description": "Run Python inside CLO (advanced escape hatch)"}
+  ],
+  "compatibility": {
+    "platforms": ["win32"],
+    "runtimes": {
+      "python": ">=3.10"
+    }
+  }
+}

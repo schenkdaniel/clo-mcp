@@ -1,0 +1,14 @@
+.git/
+.github/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/
+dist/
+docs/
+*.egg-info/
+server/lib/
+server/venv/
+.DS_Store

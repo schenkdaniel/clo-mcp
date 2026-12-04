@@ -389,3 +389,39 @@ def test_scene_notes_the_limits_of_an_old_build(tmp_path, monkeypatch):
     assert any("GetPatternLineInfo is unavailable" in n for n in sc["notes"])
     # Editing is still possible, just with weaker seam checking.
     assert sc["piece_count"] == 2
+
+
+# ---- first-run setup -----------------------------------------------------
+
+def test_bridge_setup_copies_the_plugin_somewhere_findable(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    (tmp_path / "Documents").mkdir()
+
+    client = FakeClo()
+    monkeypatch.setattr(client, "available", lambda: False)
+    out = Session(client=client).bridge_setup()
+
+    assert out["already_running"] is False
+    placed = os.path.join(str(tmp_path), "Documents", "clo-mcp",
+                          "clo_mcp_plugin.py")
+    assert out["plugin_file"] == placed
+    assert os.path.exists(placed)
+    # The real plug-in, not a stub.
+    assert "clo-mcp bridge" in open(placed).read()
+    # The path the user must paste appears in the steps they are shown.
+    assert any(placed in step for step in out["steps"])
+    assert any("Plug-in Manager" in step for step in out["steps"])
+
+
+def test_bridge_setup_says_nothing_to_do_when_already_connected(session):
+    out = session.bridge_setup()
+    assert out["already_running"] is True
+    assert "already running" in out["message"]
+
+
+def test_the_plugin_file_is_locatable_in_this_install():
+    from clo_mcp.operations import find_plugin_file
+    path = find_plugin_file()
+    assert path.is_file()
+    assert "clo-mcp bridge" in path.read_text()
