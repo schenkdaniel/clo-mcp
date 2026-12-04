@@ -20,13 +20,14 @@ The checks fall into two passes:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
 from .geometry import (
     EPS, Pt, dist, self_intersections, signed_area, width_at,
 )
-from .models import Piece, Scene
+from .models import Line, Piece, Scene
 
 # A seam that is off by less than this will still sew; CLO eases the rest.
 SEAM_TOL_MM = 1.0
@@ -96,11 +97,24 @@ class SeamPair:
     line_b: int
     length_a: float
     length_b: float
-    confidence: str  # "unique" when only one candidate matched, else "ambiguous"
+    confidence: str  # "unique" for a long, exact, uncontested match; else "ambiguous"
+    # A seam is often several lines on one side and a different number on
+    # the other: the trouser outseam is two lines on the front panel and
+    # three on the back. Empty means the single line above.
+    lines_a: tuple[int, ...] = ()
+    lines_b: tuple[int, ...] = ()
+
+    @property
+    def run_a(self) -> tuple[int, ...]:
+        return self.lines_a or (self.line_a,)
+
+    @property
+    def run_b(self) -> tuple[int, ...]:
+        return self.lines_b or (self.line_b,)
 
     def involves(self, piece_index: int, line_index: int) -> bool:
-        return (self.piece_a == piece_index and self.line_a == line_index) or (
-            self.piece_b == piece_index and self.line_b == line_index
+        return (self.piece_a == piece_index and line_index in self.run_a) or (
+            self.piece_b == piece_index and line_index in self.run_b
         )
 
 
@@ -158,6 +172,8 @@ def infer_seam_pairs(
         for g in p.seam_groups:
             groups.setdefault(g, []).append(p)
 
+    shared: dict[tuple[int, int], list[int]] = {}
+    by_index = {p.index: p for p in pieces}
     for g, members in sorted(groups.items()):
         if len(members) < 2:
             model.notes.append(
@@ -168,48 +184,206 @@ def infer_seam_pairs(
             continue
         for i in range(len(members)):
             for j in range(i + 1, len(members)):
-                a, b = members[i], members[j]
-                model.pairs.extend(_match_lines(g, a, b, tol_mm, model))
+                key = (members[i].index, members[j].index)
+                shared.setdefault(key, []).append(g)
+
+    # All the seams joining two pieces are worked out together. Each group
+    # is one sewing, so two pieces sharing two groups are joined by exactly
+    # two seams, and those seams cannot use the same line twice.
+    for (ia, ib), group_list in sorted(shared.items()):
+        model.pairs.extend(
+            _match_runs(group_list, by_index[ia], by_index[ib], tol_mm, model))
     return model
 
 
-def _match_lines(
-    group: int, a: Piece, b: Piece, tol_mm: float, model: SeamModel
+# A sewn run rarely spans more lines than this, and allowing long runs lets
+# unrelated stretches of outline add up to the same total by chance.
+MAX_RUN_LINES = 3
+# Two sides of a seam are often cut to different lengths on purpose and
+# eased together: the trouser inseam is about 3% longer on the front.
+EASE_FRACTION = 0.04
+# Below this a match is too short to be worth blocking an edit over. A
+# 94mm crotch segment and a 95mm hem segment once matched by coincidence.
+STRUCTURAL_MM = 150.0
+# What each extra line in a run costs. Three short lines can add up to
+# match three unrelated ones by accident -- 212.46mm of front hem against
+# 212.80mm of back waist did -- while real seams are long and made of few
+# lines. Small enough that a whole inseam still beats half of one.
+RUN_LINE_COST_MM = 40.0
+
+
+# A turn sharper than this between two neighbouring lines is a corner of
+# the piece. On the trouser block the side seam bends about 24 degrees at
+# the hip and the crotch curve about 32 between its two lines, while every
+# true corner -- waist to side seam, hem to inseam, inseam to crotch -- is
+# far past 60.
+CORNER_DEGREES = 40.0
+# What a match earns for being a whole edge on both sides.
+WHOLE_EDGE_BONUS_MM = 150.0
+
+
+def _edges(piece: Piece, lines: list[Line]) -> list[list[Line]] | None:
+    """Split a piece's outline lines into edges, breaking at corners.
+
+    A seam runs along one edge of a piece. It does not turn the corner from
+    the hem into the inseam, and that is what separates a real seam from a
+    stretch of outline that merely adds up to the right length.
+
+    None when the outline cannot be lined up with the lines, in which case
+    the caller falls back to length alone.
+    """
+    n = len(lines)
+    pts = piece.outline
+    if n < 3 or len(pts) != n:
+        return None
+    offset = piece.line_index_offset() or 0
+
+    def direction(k: int) -> tuple[float, float]:
+        p0, p1 = pts[(k + offset) % n], pts[(k + offset + 1) % n]
+        return p1.x - p0.x, p1.y - p0.y
+
+    def turn(k: int) -> float:
+        """Degrees turned at the point where line k-1 meets line k."""
+        ax, ay = direction((k - 1) % n)
+        bx, by = direction(k)
+        la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+        if la <= EPS or lb <= EPS:
+            return 0.0
+        cos = max(-1.0, min(1.0, (ax * bx + ay * by) / (la * lb)))
+        return math.degrees(math.acos(cos))
+
+    starts = [k for k in range(n) if turn(k) > CORNER_DEGREES]
+    if not starts:
+        return [list(lines)]
+    edges = []
+    for i, k in enumerate(starts):
+        stop = starts[(i + 1) % len(starts)]
+        length = (stop - k) % n or n
+        edges.append([lines[(k + j) % n] for j in range(length)])
+    return edges
+
+
+def _runs(piece: Piece, lines: list[Line]) -> list[tuple[tuple[int, ...], float, bool]]:
+    """Candidate stretches of outline: (line indices, length, is a whole edge)."""
+    out: list[tuple[tuple[int, ...], float, bool]] = []
+    edges = _edges(piece, lines)
+    if edges is not None:
+        for edge in edges:
+            m = len(edge)
+            for start in range(m):
+                for k in range(1, m - start + 1):
+                    members = edge[start:start + k]
+                    out.append((tuple(ln.index for ln in members),
+                                sum(ln.length for ln in members), k == m))
+        return out
+    # No geometry to find corners with: neighbouring lines, a few at a time.
+    n = len(lines)
+    for start in range(n):
+        for k in range(1, min(MAX_RUN_LINES, n) + 1):
+            if k == n and start > 0:
+                continue
+            members = [lines[(start + j) % n] for j in range(k)]
+            out.append((tuple(m.index for m in members),
+                        sum(m.length for m in members), False))
+    return out
+
+
+def _match_runs(
+    group_list: list[int], a: Piece, b: Piece, tol_mm: float, model: SeamModel
 ) -> list[SeamPair]:
+    """Pair runs of lines on two pieces, one pairing per seam they share.
+
+    CLO says two pieces share a seam group but not which lines carry it, so
+    this is a guess from length. Matching single lines got it wrong twice
+    over on real garments: the true seams are runs of several lines whose
+    individual lengths match nothing, and unrelated short lines match each
+    other by accident. So compare runs, prefer long ones, allow for ease,
+    and only call a match certain when it is long, exact and has no rival.
+    """
     a_lines = [ln for ln in a.lines if not ln.internal]
     b_lines = [ln for ln in b.lines if not ln.internal]
     if not a_lines or not b_lines:
         model.notes.append(
-            f"seam group {group}: no outline lines read for piece "
+            f"seam groups {group_list}: no outline lines read for piece "
             f"{a.index if not a_lines else b.index}, so no pairing was attempted"
         )
         return []
 
+    candidates = []
+    for run_a, len_a, whole_a in _runs(a, a_lines):
+        for run_b, len_b, whole_b in _runs(b, b_lines):
+            diff = abs(len_a - len_b)
+            shorter = min(len_a, len_b)
+            if shorter <= EPS or diff > max(tol_mm, EASE_FRACTION * shorter):
+                continue
+            # Short matches are mostly accidents, and a seam sewn in partial
+            # stretches along one long edge -- a waistband -- produces
+            # nothing but accidents. Better to say such a seam is unchecked
+            # than to report a pairing that is probably wrong.
+            if shorter < STRUCTURAL_MM:
+                continue
+            # Longer is better; a mismatch costs ten times its size; each
+            # extra line in a run costs a little. Exactness is not used to
+            # rank -- accidental exact matches are common -- only to decide
+            # afterwards how far the result can be trusted.
+            score = (shorter - 10.0 * diff
+                     - RUN_LINE_COST_MM * (len(run_a) + len(run_b) - 2)
+                     + (WHOLE_EDGE_BONUS_MM if whole_a and whole_b else 0.0))
+            candidates.append((score, diff, run_a, run_b, len_a, len_b))
+    candidates.sort(key=lambda c: (-c[0], len(c[2]) + len(c[3])))
+
+    # Mirror twins have identical line lists, so every edge of one matches
+    # every edge of the other and which is chosen is arbitrary. The seam
+    # still closes whatever is picked, since CLO mirrors edits across the
+    # pair, but the pairing must not be presented as known.
+    twins = (len(a_lines) == len(b_lines) and all(
+        abs(x.length - y.length) <= EPS for x, y in zip(a_lines, b_lines)))
+
     out: list[SeamPair] = []
+    used_a: set[int] = set()
     used_b: set[int] = set()
-    # Longest lines first: they are the structural seams and the least likely
-    # to collide with an unrelated line of similar length.
-    for ln_a in sorted(a_lines, key=lambda l: -l.length):
-        cands = [
-            ln_b
-            for ln_b in b_lines
-            if ln_b.index not in used_b
-            and abs(ln_b.length - ln_a.length) <= tol_mm
-        ]
-        if not cands:
+    for group in sorted(group_list):
+        chosen = next(
+            (c for c in candidates
+             if not used_a.intersection(c[2]) and not used_b.intersection(c[3])),
+            None,
+        )
+        if chosen is None:
+            model.notes.append(
+                f"seam group {group} between pieces {a.index} and {b.index}: "
+                "no run of lines on one matches a run on the other, so this "
+                "seam is not checked. A partial sewing along one long edge "
+                "looks like this."
+            )
             continue
-        best = min(cands, key=lambda l: abs(l.length - ln_a.length))
-        used_b.add(best.index)
+        score, diff, run_a, run_b, len_a, len_b = chosen
+        rival = next(
+            (c for c in candidates
+             if c is not chosen
+             and c[1] <= tol_mm
+             and (set(c[2]) & set(run_a) or set(c[3]) & set(run_b))
+             and not (set(c[2]) == set(run_a) and set(c[3]) == set(run_b))
+             and not used_a.intersection(c[2]) and not used_b.intersection(c[3])),
+            None,
+        )
+        # Certain enough to block an edit only when the match is exact,
+        # long, and no other exact match competes for the same lines.
+        certain = (
+            not twins
+            and diff <= tol_mm
+            and min(len_a, len_b) >= STRUCTURAL_MM
+            and (rival is None or rival[0] < 0.8 * score)
+        )
+        used_a.update(run_a)
+        used_b.update(run_b)
         out.append(
             SeamPair(
                 group=group,
-                piece_a=a.index,
-                line_a=ln_a.index,
-                piece_b=b.index,
-                line_b=best.index,
-                length_a=ln_a.length,
-                length_b=best.length,
-                confidence="unique" if len(cands) == 1 else "ambiguous",
+                piece_a=a.index, line_a=run_a[0],
+                piece_b=b.index, line_b=run_b[0],
+                length_a=len_a, length_b=len_b,
+                confidence="unique" if certain else "ambiguous",
+                lines_a=run_a, lines_b=run_b,
             )
         )
     return out
@@ -405,10 +579,14 @@ def _check_seams(
     out: list[Violation] = []
     empty: dict[int, Piece] = {}
     for pair in model.pairs:
-        a_before = _measure(empty, scene, pair.piece_a, pair.line_a)
-        b_before = _measure(empty, scene, pair.piece_b, pair.line_b)
-        a_after = _measure(predicted, scene, pair.piece_a, pair.line_a)
-        b_after = _measure(predicted, scene, pair.piece_b, pair.line_b)
+        def total(state: dict[int, Piece], piece_index: int, run: tuple[int, ...]):
+            parts = [_measure(state, scene, piece_index, ln) for ln in run]
+            return None if None in parts else sum(parts)
+
+        a_before = total(empty, pair.piece_a, pair.run_a)
+        b_before = total(empty, pair.piece_b, pair.run_b)
+        a_after = total(predicted, pair.piece_a, pair.run_a)
+        b_after = total(predicted, pair.piece_b, pair.run_b)
         if None in (a_before, b_before, a_after, b_after):
             out.append(
                 Violation(
@@ -434,9 +612,9 @@ def _check_seams(
                 Violation(
                     "seam_length_mismatch",
                     sev,
-                    f"seam group {pair.group}: piece {pair.piece_a} line "
-                    f"{pair.line_a} would change by {da:+.2f} mm but piece "
-                    f"{pair.piece_b} line {pair.line_b} by {db:+.2f} mm "
+                    f"seam group {pair.group}: piece {pair.piece_a} line(s) "
+                    f"{list(pair.run_a)} would change by {da:+.2f} mm but piece "
+                    f"{pair.piece_b} line(s) {list(pair.run_b)} by {db:+.2f} mm "
                     f"-- the two sides would differ by {skew:.2f} mm and the "
                     f"seam will not close (pairing confidence: {pair.confidence})",
                     pair.piece_a,

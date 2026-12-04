@@ -168,13 +168,15 @@ twist itself was applied by hand before the tool existed).
 
 Known faults, in the order they should be fixed:
 
-1. **Seam pairing is inferred from line length and gets it wrong.** Any
-   two lines in a shared seam group within 1mm of each other are paired,
-   so on the edited jeans a crotch-curve segment paired with a hem segment
-   and blocked a valid rise-and-twist plan. CLO exposes no call saying
-   which line is sewn to which (`GetPatternInputInformation` lists lines
-   and points only). The fix is to match contiguous runs of lines per
-   sewing by total length, not single lines.
+1. ~~**Seam pairing is inferred from line length and gets it wrong.**~~
+   Reworked. Pairing is still an inference -- CLO exposes no call saying
+   which line is sewn to which -- but it now matches runs of lines that
+   stay within one edge of a piece (edges are split at corners), takes one
+   pairing per shared seam group, and only trusts a match enough to block
+   an edit when it is long, exact and uncontested. Eased seams warn.
+   Mirror twins are never presented as known, and a seam sewn in partial
+   stretches (the waistband) is reported as unchecked rather than guessed.
+   Tested against the real jeans; not yet re-run inside CLO.
 2. **Internal lines do not follow outline edits.** Darts end up millimetres
    from their notches, and pocket marks stay behind when the rise moves.
    Nothing in the API moves or deletes an internal line.

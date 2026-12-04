@@ -57,8 +57,10 @@ def test_unknown_point_index_is_rejected():
 # ---- seam pairing ---------------------------------------------------------
 
 def test_unique_pairing_from_matching_lengths():
-    a = box_piece(0, 200, 1000, [1000.0, 200.0, 1005.0, 210.0], (1,), "front")
-    b = box_piece(1, 200, 1000, [1000.0, 300.0, 1005.0, 310.0], (1,), "back")
+    # Two seams join these pieces, so they share two groups: on real CLO
+    # blocks one seam group is one sewing.
+    a = box_piece(0, 200, 1000, [1000.0, 200.0, 1005.0, 210.0], (1, 2), "front")
+    b = box_piece(1, 200, 1000, [1000.0, 300.0, 1005.0, 310.0], (1, 2), "back")
     model = infer_seam_pairs([a, b])
     assert len(model.pairs) == 2
     assert all(p.confidence == "unique" for p in model.pairs)
@@ -101,8 +103,8 @@ def _move(piece, point_index, to):
 
 
 def test_changing_one_side_of_a_seam_is_blocked():
-    a = box_piece(0, 200, 1000, [1000.0, 200.0, 1005.0, 210.0], (1,), "front")
-    b = box_piece(1, 200, 1000, [1000.0, 300.0, 1005.0, 310.0], (1,), "back")
+    a = box_piece(0, 200, 1000, [1000.0, 200.0, 1005.0, 210.0], (1, 2), "front")
+    b = box_piece(1, 200, 1000, [1000.0, 300.0, 1005.0, 310.0], (1, 2), "back")
     scene = scene_of(a, b)
     model = infer_seam_pairs([a, b])
     # Shorten piece 0's bottom edge (line 0) and leave piece 1's alone.
@@ -114,8 +116,8 @@ def test_changing_one_side_of_a_seam_is_blocked():
 
 
 def test_changing_both_sides_equally_is_allowed():
-    a = box_piece(0, 200, 1000, [1000.0, 200.0, 1005.0, 210.0], (1,), "front")
-    b = box_piece(1, 200, 1000, [1000.0, 300.0, 1005.0, 310.0], (1,), "back")
+    a = box_piece(0, 200, 1000, [1000.0, 200.0, 1005.0, 210.0], (1, 2), "front")
+    b = box_piece(1, 200, 1000, [1000.0, 300.0, 1005.0, 310.0], (1, 2), "back")
     scene = scene_of(a, b)
     model = infer_seam_pairs([a, b])
     plan = EditPlan(
