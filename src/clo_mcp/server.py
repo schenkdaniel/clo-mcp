@@ -258,6 +258,17 @@ def clo_avatars() -> Any:
 
 
 @mcp.tool()
+def clo_timer_health() -> Any:
+    """Check the bridge is not holding CLO's main thread.
+
+    A bridge with no working OS timer falls back to driving itself, which
+    serves this connection perfectly while CLO stays frozen. Everything else
+    looks healthy in that state, so this is the check that tells them apart.
+    """
+    return _guard(session.timer_health)
+
+
+@mcp.tool()
 def clo_unstick() -> Any:
     """Unfreeze CLO when its window has stopped painting or taking input.
 

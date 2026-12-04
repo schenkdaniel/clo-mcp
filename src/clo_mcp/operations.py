@@ -371,6 +371,35 @@ class Session:
             )
         return out
 
+    def timer_health(self) -> dict[str, Any]:
+        """Prove the bridge's timer is really firing.
+
+        A blocking loop and a working timer both answer this socket, so the
+        only difference visible from outside is whether ticks advance while
+        nothing is being asked of CLO.
+        """
+        import time as _time
+
+        first = self.client.request("ping") or {}
+        if "ticks" not in first:
+            return {"known": False,
+                    "note": "this plug-in predates tick counting; reload it"}
+        _time.sleep(0.4)
+        second = self.client.request("ping") or {}
+        moved = int(second.get("ticks", 0)) - int(first.get("ticks", 0))
+        return {
+            "known": True,
+            "backend": second.get("backend"),
+            "ticks_in_400ms": moved,
+            # Two requests of our own account for two ticks at most.
+            "timer_firing": moved > 2,
+            "note": ("the timer is firing, so CLO keeps its main thread"
+                     if moved > 2 else
+                     "ticks are not advancing on their own, so this bridge "
+                     "is being driven by requests rather than a timer and "
+                     "CLO is frozen while it runs"),
+        }
+
     def unstick(self) -> dict[str, Any]:
         """Clear whatever is making CLO look frozen, and repaint it.
 
@@ -457,6 +486,21 @@ class Session:
         except BridgeError as exc:
             return {"connected": False, "reason": str(exc)}
         out: dict[str, Any] = {"connected": True, "bridge_protocol": ping.get("protocol")}
+        # How the bridge is driven decides whether CLO is usable at all. A
+        # blocking loop serves this socket perfectly while holding CLO's GUI
+        # thread, so a healthy-looking status meant nothing until now.
+        backend = ping.get("backend")
+        if backend is not None:
+            out["backend"] = backend
+            if backend in ("none", "blocking", "unknown") or not ping.get("timer_id"):
+                out["clo_is_frozen"] = True
+                out["warning"] = (
+                    f"the bridge has no OS timer ({backend}), so it is "
+                    f"holding CLO's main thread and CLO will not respond to "
+                    f"you while it runs"
+                    + (f". Reason: {ping['timer_error']}"
+                       if ping.get("timer_error") else "")
+                )
         shipped = bundled_plugin_version()
         running = ping.get("plugin_version")
         out["plugin_version"] = running

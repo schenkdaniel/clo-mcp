@@ -172,3 +172,55 @@ by `Refresh3DWindow()`.
 Worth assuming of any CLO function that looks like it takes no
 arguments: check the arity before trusting it. Two of the four bugs
 found on the first real run were this.
+
+## The bridge froze CLO for a whole day, and every check said it was fine
+
+The worst bug so far, because every diagnostic agreed it was not happening.
+
+`_start_timer_windows` referenced `ctypes.wintypes.UINT_PTR`. That is not a
+member of `wintypes` -- it never has been -- so the line raised
+`AttributeError`, a bare `except Exception: return False` swallowed it, and
+`start()` took its fallback branch into `_blocking_loop()`.
+
+A blocking loop services the socket perfectly. So:
+
+- `clo_status` answered, reporting a capable build
+- reads came back in 4ms
+- `ping`, `probe`, every tool worked
+- and CLO was frozen the entire time the bridge was running
+
+The printed warning went to CLO's Python console, which nobody reads.
+
+Three separate wrong diagnoses came out of this before the real one: a
+stranded progress bar, a modal dialog from `ImportAvatar`, and CLO's
+OnlineAuth helper. Each was reasoned from a plausible mechanism. The thing
+that actually found it was asking the bridge what backend it was running
+on, which took one call and should have been the first one.
+
+### UINT_PTR
+
+Pointer-sized unsigned integer. `ctypes.c_size_t`. Its signed partner,
+`LONG_PTR`, is `ctypes.c_ssize_t`. Needed for `SetTimer`, `KillTimer`, a
+`TIMERPROC` and a `WNDPROC`.
+
+### A null-window timer is not enough under Qt
+
+With the type fixed, `SetTimer(None, 0, ms, proc)` installs cleanly and
+returns a valid id -- and the callback still never fires. A null-hwnd timer
+posts `WM_TIMER` with `hwnd == 0`, and Qt uses null-hwnd messages for its
+own posted events rather than passing them all to `DispatchMessage`.
+
+The fix is a message-only window (`HWND_MESSAGE`) with its own window
+procedure, and `SetTimer(hwnd, id, ms, None)`. The message is then routed to
+that procedure, which Qt's pump does deliver.
+
+### Rules this leaves behind
+
+- Never swallow an exception from platform setup. Record it and report it.
+- A frozen application is not a fallback. The blocking loop now needs
+  `CLO_MCP_ALLOW_BLOCKING=1`; otherwise the bridge refuses to start, says
+  why, and puts it in a message box.
+- `SetTimer` returning an id is not proof a timer fires. `ping` now carries
+  a tick counter, and `clo_timer_health` reads it twice: if it only advances
+  by the number of requests made, nothing is firing on its own.
+- Ask what state something is in before theorising about why it is in it.

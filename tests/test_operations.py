@@ -60,6 +60,12 @@ class FakeClo(BridgeClient):
         self.sim_step_sizes = []
         self.asset_root = None
         self.avatar_loaded = None
+        # A healthy bridge by default: a real OS timer, ticking on its own.
+        self.backend = "win32-message-window"
+        self.timer_id = 1
+        self.timer_error = None
+        self.ticks = 0
+        self.free_running = True
         self.written = []
         self.zoomed = 0
         self.dirty = False
@@ -85,12 +91,17 @@ class FakeClo(BridgeClient):
             # server can spot a script left over from an older install.
             # Defaults to "current" so only tests that ask for skew see it.
             from clo_mcp.operations import bundled_plugin_version
+            self.ticks += 1
             return {
                 "protocol": 2,
                 "plugin_version": (bundled_plugin_version()
                                    if self.plugin_version is _CURRENT
                                    else self.plugin_version),
                 "ops": sorted(self.ops),
+                "backend": self.backend,
+                "timer_id": self.timer_id,
+                "timer_error": self.timer_error,
+                "ticks": self.ticks,
                 "modules": sorted(self.surface),
             }
         if op == "probe":
@@ -1268,3 +1279,84 @@ def test_load_avatar_checkpoints_a_dirty_document_first(tmp_path):
 
     assert out.get("saved_first") is True
     assert clo.dirty is False
+
+
+# ---------------------------------------------------------------------------
+# Is the bridge holding CLO's main thread?
+#
+# The failure that hid all day. With no usable OS timer the bridge fell
+# into a loop that serves this socket perfectly while never returning the
+# GUI thread to Qt -- so every health check passed and CLO was frozen the
+# whole time. Nothing distinguished the two states from outside.
+# ---------------------------------------------------------------------------
+
+def test_status_is_quiet_when_a_real_timer_is_driving_the_bridge():
+    st = Session(client=FakeClo()).status()
+
+    assert st["backend"] == "win32-message-window"
+    assert st.get("clo_is_frozen") is not True
+    assert "warning" not in st
+
+
+def test_status_says_clo_is_frozen_when_there_is_no_timer():
+    clo = FakeClo()
+    clo.backend = "none"
+    clo.timer_id = None
+    clo.timer_error = "module 'ctypes.wintypes' has no attribute 'UINT_PTR'"
+
+    st = Session(client=clo).status()
+
+    assert st["connected"] is True, "the bridge answers; that was the trap"
+    assert st["clo_is_frozen"] is True
+    assert "main thread" in st["warning"]
+    assert "UINT_PTR" in st["warning"], "say why, not just that"
+
+
+def test_a_backend_name_without_a_timer_id_still_counts_as_frozen():
+    clo = FakeClo()
+    clo.timer_id = None
+
+    st = Session(client=clo).status()
+
+    assert st["clo_is_frozen"] is True
+
+
+def test_timer_health_sees_ticks_advancing_on_their_own():
+    clo = FakeClo()
+    real = clo.request
+
+    def ticking(op, params=None, timeout=None):
+        # Stand in for a timer firing while nobody is asking anything.
+        if op == "ping":
+            clo.ticks += 20
+        return real(op, params, timeout)
+
+    clo.request = ticking
+    out = Session(client=clo).timer_health()
+
+    assert out["timer_firing"] is True
+
+
+def test_timer_health_catches_a_bridge_that_only_moves_when_asked():
+    """A blocking loop ticks only while servicing a request, so its count
+    advances by exactly the requests made -- never on its own."""
+    clo = FakeClo()
+    out = Session(client=clo).timer_health()
+
+    assert out["timer_firing"] is False
+    assert "frozen" in out["note"]
+
+
+def test_timer_health_is_honest_about_an_older_plugin():
+    clo = FakeClo()
+    real = clo.request
+
+    def no_ticks(op, params=None, timeout=None):
+        got = dict(real(op, params, timeout) or {})
+        got.pop("ticks", None)
+        return got
+
+    clo.request = no_ticks
+    out = Session(client=clo).timer_health()
+
+    assert out["known"] is False

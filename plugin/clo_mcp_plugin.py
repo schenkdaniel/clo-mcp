@@ -71,10 +71,13 @@ RECENT_OPS_KEPT = 20
 # Kept in step with manifest.json by a test. The server compares this
 # against the copy it shipped, so a CLO-side script left over from an
 # earlier version is reported plainly instead of failing as "unknown op".
-PLUGIN_VERSION = "0.4.0"
+PLUGIN_VERSION = "0.4.1"
 DEFAULT_PORT = 9877
 PORT_ATTEMPTS = 10
 TICK_MS = 50
+WM_TIMER = 0x0113
+HWND_MESSAGE = -3
+WINDOW_CLASS_NAME = "ClaudeBridgeTimerWindow"
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
 
 STATE_DIR = os.path.join(os.path.expanduser("~"), ".clo-mcp")
@@ -175,13 +178,20 @@ def op_ping(_params):
     return {
         "protocol": PROTOCOL_VERSION,
         "plugin_version": PLUGIN_VERSION,
+        # How this bridge is being driven. A real OS timer means CLO stays
+        # usable; anything else means the GUI thread is being held.
+        "backend": getattr(bridge, "backend", "unknown"),
+        "timer_id": getattr(bridge, "timer_id", None),
+        "timer_error": getattr(bridge, "timer_error", None),
+        # Rises on its own while nothing is being requested, but only if a
+        # timer is really firing. Two reads with no change means it is not.
+        "ticks": getattr(bridge, "ticks", 0),
         # The ops this script actually serves. More useful than the version
         # alone: it answers "can you do X" directly, so the server can tell
         # a stale script from a missing feature.
         "ops": sorted(OPS),
         "python": sys.version.split()[0],
         "platform": sys.platform,
-        "backend": getattr(bridge, "backend", "unknown"),
         "modules": sorted(_modules()),
     }
 
@@ -495,6 +505,8 @@ class Bridge(object):
         self.clients = {}
         self.timer_id = None
         self._timer_proc = None
+        self.timer_error = None
+        self.ticks = 0
         self._cf = None
         self._cf_timer = None
         self.backend = "none"
@@ -507,11 +519,36 @@ class Bridge(object):
         self._bind()
         self._write_state()
         if not self._start_timer():
-            print("[clo-mcp] no OS timer available on this platform.")
-            print("[clo-mcp] falling back to a blocking loop: CLO will be "
-                  "unresponsive until you stop the bridge.")
-            self._blocking_loop()
-            return
+            reason = self.timer_error or "no OS timer available"
+            # Never freeze CLO by default. The old code dropped into a
+            # blocking loop here, which serves the socket perfectly well
+            # while holding the GUI thread -- so the bridge looked healthy
+            # and CLO looked crashed, and the printed warning went to a
+            # console nobody reads. Failing loudly is the only honest
+            # option; a frozen application is not a fallback.
+            self.stopped = True
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+            message = (
+                "Claude Bridge could not start.\n\n"
+                "No usable timer: %s\n\n"
+                "Running anyway would freeze CLO, so the bridge has not "
+                "started. Please report this with the message above." % reason
+            )
+            print("[clo-mcp] " + message.replace("\n", " "))
+            try:
+                __import__("utility_api").DisplayMessageBox(message)
+            except Exception:
+                pass
+            if os.environ.get("CLO_MCP_ALLOW_BLOCKING") == "1":
+                print("[clo-mcp] CLO_MCP_ALLOW_BLOCKING=1: entering the "
+                      "blocking loop. CLO will be frozen until it stops.")
+                self.stopped = False
+                self._blocking_loop()
+                return
+            raise RuntimeError(message)
         print("[clo-mcp] listening on 127.0.0.1:%d (protocol %d, %s)"
               % (self.port, PROTOCOL_VERSION, self.backend))
         print("[clo-mcp] token written to %s" % STATE_FILE)
@@ -574,42 +611,115 @@ class Bridge(object):
         return False
 
     def _start_timer_windows(self):
-        """A thread-level WM_TIMER, dispatched by Qt's message pump."""
+        """A WM_TIMER on a message-only window, dispatched by Qt's pump.
+
+        Two things here were wrong before and both failed silently.
+
+        ``ctypes.wintypes`` has no ``UINT_PTR``. It is not a standard member,
+        so referencing it raises AttributeError, which a bare except turned
+        into "no timer available" and then into a blocking loop that froze
+        CLO for as long as the bridge ran. UINT_PTR is a pointer-sized
+        unsigned integer, which is c_size_t.
+
+        And a timer set with a null window posts WM_TIMER with hwnd 0. Qt
+        uses null-hwnd messages for its own posted events and does not
+        reliably hand them to DispatchMessage, so the callback never fires.
+        Giving the timer a real message-only window means the message is
+        routed to our own window procedure, which Qt's pump does deliver.
+        """
         try:
             import ctypes
             from ctypes import wintypes
         except Exception:
+            self.timer_error = "ctypes unavailable"
             return False
+
+        # Pointer-sized integers. Not in wintypes; defining them is the fix.
+        UINT_PTR = ctypes.c_size_t
+        LONG_PTR = ctypes.c_ssize_t
+
         try:
             user32 = ctypes.WinDLL("user32", use_last_error=True)
-            proc_type = ctypes.WINFUNCTYPE(
-                None, wintypes.HWND, wintypes.UINT,
-                wintypes.UINT_PTR, wintypes.DWORD,
+
+            wndproc_type = ctypes.WINFUNCTYPE(
+                LONG_PTR, wintypes.HWND, wintypes.UINT,
+                UINT_PTR, LONG_PTR,
             )
-            user32.SetTimer.restype = wintypes.UINT_PTR
+
+            def _wndproc(hwnd, msg, wparam, lparam):
+                if msg == WM_TIMER:
+                    try:
+                        self.tick()
+                    except Exception:
+                        traceback.print_exc()
+                    return 0
+                return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+            class WNDCLASS(ctypes.Structure):
+                _fields_ = [
+                    ("style", wintypes.UINT),
+                    ("lpfnWndProc", wndproc_type),
+                    ("cbClsExtra", ctypes.c_int),
+                    ("cbWndExtra", ctypes.c_int),
+                    ("hInstance", wintypes.HINSTANCE),
+                    ("hIcon", wintypes.HICON),
+                    ("hCursor", wintypes.HANDLE),
+                    ("hbrBackground", wintypes.HBRUSH),
+                    ("lpszMenuName", wintypes.LPCWSTR),
+                    ("lpszClassName", wintypes.LPCWSTR),
+                ]
+
+            user32.DefWindowProcW.restype = LONG_PTR
+            user32.DefWindowProcW.argtypes = [
+                wintypes.HWND, wintypes.UINT, UINT_PTR, LONG_PTR]
+            user32.CreateWindowExW.restype = wintypes.HWND
+            user32.SetTimer.restype = UINT_PTR
             user32.SetTimer.argtypes = [
-                wintypes.HWND, wintypes.UINT_PTR, wintypes.UINT, proc_type,
-            ]
+                wintypes.HWND, UINT_PTR, wintypes.UINT, ctypes.c_void_p]
+            user32.KillTimer.argtypes = [wintypes.HWND, UINT_PTR]
 
-            def _on_tick(_hwnd, _msg, _id, _time):
-                # An exception escaping a ctypes callback would cross a C
-                # frame, so nothing is allowed out of here.
-                try:
-                    self.tick()
-                except Exception:
-                    traceback.print_exc()
+            # These must outlive this function or the next message jumps
+            # into freed memory.
+            self._wndproc = wndproc_type(_wndproc)
+            cls = WNDCLASS()
+            cls.lpfnWndProc = self._wndproc
+            cls.lpszClassName = WINDOW_CLASS_NAME
+            cls.hInstance = None
+            self._wndclass = cls
 
-            # The callback must outlive this function or it is collected and
-            # the next tick jumps into freed memory.
-            self._timer_proc = proc_type(_on_tick)
-            self._user32 = user32
-            timer_id = user32.SetTimer(None, 0, TICK_MS, self._timer_proc)
-            if not timer_id:
+            atom = user32.RegisterClassW(ctypes.byref(cls))
+            if not atom:
+                err = ctypes.get_last_error()
+                # 1410 is "class already exists", which is fine on a reload.
+                if err != 1410:
+                    self.timer_error = "RegisterClassW failed (%d)" % err
+                    return False
+
+            hwnd = user32.CreateWindowExW(
+                0, WINDOW_CLASS_NAME, WINDOW_CLASS_NAME, 0, 0, 0, 0, 0,
+                HWND_MESSAGE, None, None, None,
+            )
+            if not hwnd:
+                self.timer_error = ("CreateWindowExW failed (%d)"
+                                    % ctypes.get_last_error())
                 return False
-            self.timer_id = timer_id
-            self.backend = "win32-settimer"
+            self._hwnd = hwnd
+
+            # With a real window the TIMERPROC argument is null: the message
+            # goes to the window procedure instead.
+            timer_id = user32.SetTimer(hwnd, 1, TICK_MS, None)
+            if not timer_id:
+                self.timer_error = ("SetTimer failed (%d)"
+                                    % ctypes.get_last_error())
+                return False
+
+            self._user32 = user32
+            self.timer_id = int(timer_id)
+            self.backend = "win32-message-window"
             return True
-        except Exception:
+        except Exception as exc:
+            # Record it. Swallowing this is what hid the bug.
+            self.timer_error = "%s: %s" % (type(exc).__name__, exc)
             traceback.print_exc()
             return False
 
@@ -762,6 +872,9 @@ class Bridge(object):
     def tick(self):
         if self.stopped or self.sock is None:
             return
+        # Proof the timer is firing. Without it there is no way to tell a
+        # working timer from a blocking loop serving the same socket.
+        self.ticks += 1
         self._accept()
         self._service()
 
