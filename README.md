@@ -49,18 +49,20 @@ Open CLO 3D, then in Claude Desktop just type:
 
 > set up the CLO bridge
 
-Claude copies a small file into your **Documents** folder and talks you
-through registering it in CLO — it is five clicks inside CLO's Plugin menu,
-and Claude gives you the exact path to paste so you are not hunting for it.
-It adapts the steps to whichever machine you are on.
+Claude copies a small file into your **Documents** folder and registers it
+with CLO for you, then tells you the one menu item to click. If it cannot
+register it automatically it falls back to talking you through CLO's Plug-in
+Manager, with the exact path to paste.
 
 When that is done, type:
 
 > check the CLO connection
 
-If it says connected, you are finished. **On CLO version 10 and later this is
-a one-time job** — after this, the connection comes up by itself whenever you
-open CLO.
+**Each time you open CLO, click Plugins → Plug-in → Claude Bridge once.**
+Registering the plug-in is a one-time job and the menu entry comes back every
+launch, but CLO does not run the script by itself — the bridge is not
+listening until you click it. If Claude says the bridge is not running, that
+click is almost always what is missing.
 
 ## Using it
 
@@ -70,14 +72,16 @@ Ask Claude:
 
 > what's in the CLO library?
 
-CLO bundles a men's and a women's t-shirt, a set of avatars, and a modular
-**block** library (women's jackets and the like). Those are professionally
-drafted and already sewn, so modifying one is both easier and better than
-building a pattern from measurements:
+A full CLO install ships around **300 modular blocks** and a handful of
+avatars — on CLO 2026.2: Men, Women and Kids, each with Button-Downs, Basic
+Shirts, Polos, Jackets and Bottoms. It ships no finished garment files, so
+the blocks are the starting point. They are professionally drafted and
+already sewn, which makes modifying one both easier and better than building
+a pattern from measurements:
 
-> open the men's t-shirt and make it oversized
+> what blocks are in Men / Bottoms?
 
-> open the single-breasted jacket block so I can see how it's built
+> open the men's trouser front and back, and make them baggy
 
 If the library comes back empty, CLO has not been granted disk access — its
 own library window will be empty too. That is a system setting, not something
@@ -124,7 +128,7 @@ Claude to restore the checkpoint.
 | What you see | What it means |
 |---|---|
 | Windows asks which app to open the `.mcpb` with | Nothing is registered for that file type. Install it from inside Claude Desktop instead — see step 1. |
-| "The CLO bridge is not running" | CLO is closed, or the plug-in has not been launched. Open CLO, then ask Claude to set up the bridge again. |
+| "The CLO bridge is not running" | Usually you have reopened CLO and not clicked the plug-in yet: **Plugins → Plug-in → Claude Bridge**. If it is not in that menu at all, ask Claude to set up the bridge again. |
 | "CLO did not answer in 30s" | Something is waiting for a click inside CLO. Switch to CLO, close any dialog box, and try again. |
 | "This CLO build cannot do what that needs" | Your CLO is too old for pattern editing. Claude will tell you which version added what. CLO 2026.2 or newer is what you want. |
 | Claude says the edit did not land | CLO ignored it. Your file is untouched and the restore point is named in the reply. Nothing is broken. |

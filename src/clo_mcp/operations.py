@@ -63,6 +63,89 @@ def find_plugin_file() -> Path:
     )
 
 
+# Where CLO keeps its plug-in registry. Writing our entry here saves the
+# user a trip through Plug-in Manager; the registry is a plain JSON list.
+PLUGIN_REGISTRY_CANDIDATES = (
+    r"C:\Users\Public\Documents\CLO\Plugins",
+    "/Users/Shared/CLO/Plugins",
+    os.path.join(os.path.expanduser("~"), "Documents", "CLO", "Plugins"),
+)
+
+
+def find_plugin_registry() -> Path | None:
+    """CLO's pluginSettings.json, if this install has one."""
+    for folder in PLUGIN_REGISTRY_CANDIDATES:
+        candidate = Path(folder) / "pluginSettings.json"
+        if candidate.is_file():
+            return candidate
+        # A fresh install may have the folder but not the file yet.
+        if Path(folder).is_dir():
+            return candidate
+    return None
+
+
+def register_in_clo(plugin_path: Path, title: str = "Claude Bridge") -> dict[str, Any]:
+    """Add the bridge to CLO's plug-in registry, so the menu entry survives.
+
+    CLO's Plug-in Manager writes a plain JSON list, so the five clicks it
+    takes can be done here instead. Existing entries are preserved and the
+    previous file is kept alongside, because this is the user's CLO
+    configuration and not ours to lose.
+
+    Note this registers the plug-in; it does not run it. CLO restores the
+    menu entry at startup but does not execute the script, so the bridge
+    still needs one click per session.
+    """
+    registry = find_plugin_registry()
+    if registry is None:
+        return {"registered": False,
+                "reason": "could not find CLO's plug-in registry on this machine"}
+
+    wanted = str(plugin_path).replace("\\", "/")
+    data: dict[str, Any] = {"plugins": [], "version": 2}
+    if registry.is_file():
+        try:
+            data = json.loads(registry.read_text())
+        except (OSError, ValueError) as exc:
+            return {"registered": False,
+                    "reason": f"CLO's plug-in registry is unreadable ({exc}); "
+                              "register through Plug-in Manager instead",
+                    "path": str(registry)}
+
+    entries = data.setdefault("plugins", [])
+    for entry in entries:
+        if str(entry.get("m_PlugInFileName", "")).replace("\\", "/") == wanted:
+            return {"registered": True, "already_present": True,
+                    "path": str(registry), "title": entry.get("m_PlugInTitle")}
+
+    entries.append({
+        "m_AddingPositionIndex": 0,
+        "m_BaseMenuTreeByObjectName": "Plugins / Plug-in",
+        "m_PlugInFileName": wanted,
+        "m_PlugInIconFileName": "",
+        "m_PlugInTitle": title,
+        "m_SourcePath": wanted,
+        "m_SourceType": "script",
+    })
+    data.setdefault("version", 2)
+
+    try:
+        if registry.is_file():
+            backup = registry.with_suffix(".json.before-clo-mcp")
+            if not backup.exists():
+                backup.write_text(registry.read_text())
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text(json.dumps(data, indent=1))
+    except OSError as exc:
+        return {"registered": False,
+                "reason": f"could not write CLO's plug-in registry ({exc}); "
+                          "register through Plug-in Manager instead",
+                "path": str(registry)}
+    return {"registered": True, "already_present": False,
+            "path": str(registry), "title": title,
+            "entries_now": len(entries)}
+
+
 def _documents_dir() -> Path:
     """Somewhere the user can actually find in a file picker.
 
@@ -184,24 +267,49 @@ class Session:
         target = target_dir / "clo_mcp_plugin.py"
         shutil.copyfile(source, target)
 
-        return {
-            "already_running": False,
-            "plugin_file": str(target),
-            "steps": [
+        registration = register_in_clo(target)
+
+        if registration.get("registered"):
+            steps = [
+                "Open CLO 3D (or switch to it if it is already open).",
+                "In the top menu: Plugins -> Plug-in -> Claude Bridge.",
+                "A message appears saying it is listening on 127.0.0.1.",
+                "Come back here and ask me to check the connection.",
+            ]
+            note = (
+                "The plug-in is already registered in CLO, so there is no "
+                "need to add it through Plug-in Manager. CLO restores the "
+                "menu entry every time it starts but does not run the script "
+                "by itself, so clicking it once per session is the whole "
+                "job. If CLO was open while this ran, restart it so it picks "
+                "the entry up."
+            )
+        else:
+            steps = [
                 "Open CLO 3D.",
                 "In the top menu, click the Plugin tab, then Plug-in Manager.",
                 "Click + ADD.",
                 _picker_hint().format(path=target),
-                "Give it a name (anything, e.g. 'Claude bridge') and click OK.",
-                "Launch it from the Plugin tab. A message appears saying it is "
-                "listening on 127.0.0.1.",
+                "Give it a name (anything, e.g. 'Claude Bridge') and click OK.",
+                "Click OK again to close Plug-in Manager.",
+                "Then run it: Plugins -> Plug-in -> the name you gave it.",
                 "Come back here and ask me to check the connection.",
-            ],
-            "note": (
-                "On CLO V10.0.0 and later this is a one-time job -- registered "
-                "Python plug-ins load automatically every time CLO starts. On "
-                "older builds, launch it from the Plugin tab each session."
-            ),
+            ]
+            note = (
+                "Registering it automatically did not work here ("
+                + str(registration.get("reason", "unknown"))
+                + "), so these are the manual steps. Once registered, the "
+                "menu entry persists across restarts, but the script still "
+                "has to be clicked once per CLO session."
+            )
+
+        return {
+            "already_running": False,
+            "plugin_file": str(target),
+            "registered_automatically": bool(registration.get("registered")),
+            "registration": registration,
+            "steps": steps,
+            "note": note,
             "platform": sys.platform,
             "copied_from": str(source),
         }

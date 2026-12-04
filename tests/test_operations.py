@@ -8,6 +8,7 @@ import json
 import math
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -580,3 +581,99 @@ def test_version_stays_unknown_when_the_pieces_are_missing(tmp_path, monkeypatch
     monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
     client = FakeClo(version="unknown")
     assert Session(client=client).caps().version == "unknown"
+
+
+# ---- registering the plug-in in CLO --------------------------------------
+
+def test_registering_writes_cloes_plugin_list(tmp_path, monkeypatch):
+    """CLO's Plug-in Manager just writes a JSON list, so the five clicks it
+    takes can be done for the user instead."""
+    import clo_mcp.operations as ops
+    plugins = tmp_path / "CLO" / "Plugins"
+    plugins.mkdir(parents=True)
+    registry = plugins / "pluginSettings.json"
+    registry.write_text(json.dumps({"plugins": [], "version": 2}))
+    monkeypatch.setattr(ops, "PLUGIN_REGISTRY_CANDIDATES", (str(plugins),))
+
+    out = ops.register_in_clo(Path(str(tmp_path / "clo_mcp_plugin.py")))
+    assert out["registered"] is True and out["already_present"] is False
+
+    data = json.loads(registry.read_text())
+    entry = data["plugins"][0]
+    assert entry["m_PlugInTitle"] == "Claude Bridge"
+    assert entry["m_SourceType"] == "script"
+    assert entry["m_BaseMenuTreeByObjectName"] == "Plugins / Plug-in"
+    assert entry["m_PlugInFileName"].endswith("clo_mcp_plugin.py")
+    assert "\\" not in entry["m_PlugInFileName"], "CLO stores forward slashes"
+
+
+def test_registering_keeps_other_plugins_and_backs_the_file_up(tmp_path, monkeypatch):
+    """This is the user's CLO configuration, not ours to lose."""
+    import clo_mcp.operations as ops
+    plugins = tmp_path / "Plugins"
+    plugins.mkdir()
+    registry = plugins / "pluginSettings.json"
+    existing = {"plugins": [{"m_PlugInTitle": "SomeoneElse",
+                             "m_PlugInFileName": "C:/other/thing.dll",
+                             "m_SourceType": "dll"}], "version": 2}
+    registry.write_text(json.dumps(existing))
+    monkeypatch.setattr(ops, "PLUGIN_REGISTRY_CANDIDATES", (str(plugins),))
+
+    ops.register_in_clo(Path("C:/x/clo_mcp_plugin.py"))
+    data = json.loads(registry.read_text())
+    titles = [p["m_PlugInTitle"] for p in data["plugins"]]
+    assert titles == ["SomeoneElse", "Claude Bridge"]
+    backup = plugins / "pluginSettings.json.before-clo-mcp"
+    assert backup.exists()
+    assert json.loads(backup.read_text()) == existing
+
+
+def test_registering_twice_is_a_no_op(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    plugins = tmp_path / "Plugins"
+    plugins.mkdir()
+    (plugins / "pluginSettings.json").write_text('{"plugins": [], "version": 2}')
+    monkeypatch.setattr(ops, "PLUGIN_REGISTRY_CANDIDATES", (str(plugins),))
+    path = Path("C:/x/clo_mcp_plugin.py")
+    ops.register_in_clo(path)
+    second = ops.register_in_clo(path)
+    assert second["already_present"] is True
+    data = json.loads((plugins / "pluginSettings.json").read_text())
+    assert len(data["plugins"]) == 1
+
+
+def test_an_unreadable_registry_falls_back_to_the_manual_steps(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    plugins = tmp_path / "Plugins"
+    plugins.mkdir()
+    (plugins / "pluginSettings.json").write_text("{ not json")
+    monkeypatch.setattr(ops, "PLUGIN_REGISTRY_CANDIDATES", (str(plugins),))
+    out = ops.register_in_clo(Path("C:/x/p.py"))
+    assert out["registered"] is False
+    assert "Plug-in Manager" in out["reason"]
+
+
+def test_no_registry_anywhere_is_reported_not_crashed(monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "PLUGIN_REGISTRY_CANDIDATES", ("/nope/nowhere",))
+    out = ops.register_in_clo(Path("/x/p.py"))
+    assert out["registered"] is False and "could not find" in out["reason"]
+
+
+def test_setup_tells_the_user_it_only_needs_one_click(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    (tmp_path / "Documents").mkdir()
+    plugins = tmp_path / "Plugins"
+    plugins.mkdir()
+    (plugins / "pluginSettings.json").write_text('{"plugins": [], "version": 2}')
+    monkeypatch.setattr(ops, "PLUGIN_REGISTRY_CANDIDATES", (str(plugins),))
+    client = FakeClo()
+    monkeypatch.setattr(client, "available", lambda: False)
+
+    out = Session(client=client).bridge_setup()
+    assert out["registered_automatically"] is True
+    assert not any("Plug-in Manager" in s for s in out["steps"])
+    assert any("Claude Bridge" in s for s in out["steps"])
+    # The distinction that caused the confusion in the first place.
+    assert "does not run the script by itself" in out["note"]
