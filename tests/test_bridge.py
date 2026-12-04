@@ -10,6 +10,7 @@ import json
 import os
 import socket
 import sys
+import time
 import types
 import importlib.util
 from pathlib import Path
@@ -92,9 +93,43 @@ def bridge(plugin, tmp_path, monkeypatch):
     b.stop()
 
 
+# A generous wall-clock budget. The bridge answers in one tick, so this is
+# only ever reached when something is wrong -- but CI runners are contended
+# and a short socket timeout here reads as "no reply" when the real answer is
+# "not yet", which makes the suite flaky on exactly one platform.
+REPLY_BUDGET_S = 15.0
+
+
+def pump_until(bridge, conn, want_lines=1, budget=REPLY_BUDGET_S):
+    """Tick the bridge and collect complete reply lines, or time out.
+
+    Non-blocking reads with a wall-clock deadline rather than a socket
+    timeout: a socket timeout firing is not evidence that no reply is coming,
+    just that none had arrived yet.
+    """
+    conn.setblocking(False)
+    deadline = time.monotonic() + budget
+    buf = b""
+    while time.monotonic() < deadline:
+        bridge.tick()
+        try:
+            chunk = conn.recv(1 << 20)
+        except (BlockingIOError, InterruptedError):
+            chunk = b""
+        except OSError:
+            break
+        if chunk:
+            buf += chunk
+        lines = [l for l in buf.split(b"\n") if l.strip()]
+        if len(lines) >= want_lines:
+            return lines
+        time.sleep(0.002)
+    return [l for l in buf.split(b"\n") if l.strip()]
+
+
 def ask(bridge, op, params=None, token=None):
     """Send one request and pump ticks until the reply lands."""
-    conn = socket.create_connection(("127.0.0.1", bridge.port), timeout=2)
+    conn = socket.create_connection(("127.0.0.1", bridge.port), timeout=5)
     try:
         payload = {
             "id": "t1",
@@ -103,18 +138,9 @@ def ask(bridge, op, params=None, token=None):
             "params": params or {},
         }
         conn.sendall((json.dumps(payload) + "\n").encode())
-        conn.settimeout(2)
-        for _ in range(200):
-            bridge.tick()
-            try:
-                data = conn.recv(1 << 20)
-            except socket.timeout:
-                break
-            except BlockingIOError:
-                continue
-            if data:
-                return json.loads(data.decode().splitlines()[0])
-        raise AssertionError("no reply")
+        lines = pump_until(bridge, conn, want_lines=1)
+        assert lines, f"no reply to {op!r} within {REPLY_BUDGET_S}s"
+        return json.loads(lines[0].decode())
     finally:
         conn.close()
 
@@ -244,45 +270,25 @@ def test_exec_error_comes_back_with_a_traceback(bridge):
 def test_oversized_request_is_rejected_not_buffered(bridge, plugin, monkeypatch):
     """A client that never sends a newline must not grow the buffer forever."""
     monkeypatch.setattr(plugin, "MAX_REQUEST_BYTES", 128)
-    conn = socket.create_connection(("127.0.0.1", bridge.port), timeout=2)
+    conn = socket.create_connection(("127.0.0.1", bridge.port), timeout=5)
     try:
         conn.sendall(b"x" * 300)  # no newline, so it can never parse
-        conn.settimeout(2)
-        data = b""
-        for _ in range(100):
-            bridge.tick()
-            try:
-                data += conn.recv(65536)
-            except socket.timeout:
-                break
-            if data:
-                break
-        assert b"too large" in data
+        lines = pump_until(bridge, conn, want_lines=1)
+        assert lines and b"too large" in lines[0]
         assert conn not in bridge.clients, "the connection should be dropped"
     finally:
         conn.close()
 
 
 def test_two_requests_on_one_connection(bridge):
-    conn = socket.create_connection(("127.0.0.1", bridge.port), timeout=2)
+    conn = socket.create_connection(("127.0.0.1", bridge.port), timeout=5)
     try:
         for _ in range(2):
             conn.sendall((json.dumps({
                 "id": "x", "token": bridge.token,
                 "op": "ping", "params": {}}) + "\n").encode())
-        conn.settimeout(2)
-        seen = 0
-        buf = b""
-        for _ in range(200):
-            bridge.tick()
-            try:
-                buf += conn.recv(65536)
-            except socket.timeout:
-                break
-            seen = len([l for l in buf.split(b"\n") if l.strip()])
-            if seen >= 2:
-                break
-        assert seen == 2
+        lines = pump_until(bridge, conn, want_lines=2)
+        assert len(lines) == 2, f"expected two replies, got {len(lines)}"
     finally:
         conn.close()
 

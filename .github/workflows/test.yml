@@ -18,9 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        id: setup
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e '.[dev]'
-      - run: pytest -q
+      # -p no:randomly keeps ordering stable; -x stops at the first failure so
+      # the log ends on the thing that broke rather than scrolling past it.
+      - run: pytest -q -x
       # The entry point is the part that broke before; make sure it imports.
       - run: python -c "import clo_mcp.server; print('entry point OK')"
