@@ -29,6 +29,7 @@ SURFACE = {
         "SetArrangementPosition", "GetArrangementOfPattern",
         "SetPatternPieceName", "SetPatternPieceElastic",
         "SetPatternPieceElasticStrengthRatio", "SetPatternHide3D",
+        "SetArrangementShapeStyle",
         "GetSeamlinePairGroupListInPattern",
     ],
     "export_api": ["ExportZPrjW"],
@@ -159,6 +160,10 @@ class FakeBody(BridgeClient):
             return {"ArrangementName": p["arr"],
                     "ArrangementOffsetX": str(p["pos"][0]),
                     "ArrangementOffsetY": str(p["pos"][1])}
+        if fn == "SetArrangementShapeStyle":
+            assert a[1] in ("Flat", "Curved")
+            self.pieces[int(a[0])]["shape"] = a[1]
+            return None
         if fn == "SetPatternHide3D":
             self.pieces[int(a[0])]["hidden"] = bool(a[1])
             return None
@@ -413,6 +418,9 @@ def test_trousers_make_four_panels_on_the_leg_cylinders(make):
     assert out["created"]
     assert {p["arr"] for p in s.client.pieces} == {
         "Leg_Front_L", "Leg_Front_R", "Leg_Back_L", "Leg_Back_R"}
+    # Curved onto a leg, the centre of each panel starts inside the body and
+    # the front seam never closes. Flat, it does.
+    assert all(p.get("shape") == "Flat" for p in s.client.pieces)
 
 
 def test_elastic_goes_on_the_named_edges(make):

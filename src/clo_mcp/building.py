@@ -386,6 +386,12 @@ class Builder:
         pl = piece.placement
         self.call("SetArrangement", index, points[pl.cylinder])
         info: dict[str, Any] = {"on": pl.cylinder}
+        if pl.flat and self.has("SetArrangementShapeStyle"):
+            try:
+                self.call("SetArrangementShapeStyle", index, "Flat")
+                info["shape"] = "flat"
+            except BridgeError:
+                pass
         cal = scale.get(pl.cylinder)
         if cal is None or not self.has("SetArrangementPosition"):
             info["note"] = "left on the named point; height could not be set"

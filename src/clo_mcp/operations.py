@@ -51,6 +51,17 @@ DEFAULT_SIMULATE_STEPS = 40
 # per simulation step, so five steps is well under a tenth of a second.
 SIMULATE_CHUNK_STEPS = 5
 
+FABRIC_WORDS = {
+    "cotton": "poplin", "shirting": "poplin", "linen": "woven_plain",
+    "silk": "satin", "wool": "melton", "suiting": "twill", "chino": "twill",
+    "leather": "leather", "faux leather": "veganleather", "suede": "vegansuede",
+    "fur": "veganfur", "knit": "knit_jersey", "stretch": "knit_jersey",
+    "t-shirt": "knit_jersey", "lycra": "tricot", "spandex": "tricot",
+    "swim": "tricot", "sweatshirt": "frenchterry", "fleece": "knit_fleece",
+    "sheer": "chiffon", "tulle": "mesh_tulle", "lace": "knit_lace",
+    "rib": "knit_rib", "scuba": "neoprene", "jeans": "denim",
+}
+
 CHECKPOINT_DIR = os.path.join(os.path.expanduser("~"), ".clo-mcp", "checkpoints")
 
 
@@ -436,7 +447,15 @@ class Session:
         """Add a bundled fabric and assign it to pieces."""
         available = self.fabrics()
         wanted = name.strip().lower()
+        # CLO's bundled fabrics are named by weave, not fibre. Map the words
+        # people actually say onto the nearest one that ships.
+        if wanted and not any(wanted in f["name"].lower() for f in available):
+            wanted = FABRIC_WORDS.get(wanted, wanted)
         matches = [f for f in available if wanted and wanted in f["name"].lower()]
+        # The closest name first. "jersey" matched an ITY matte jersey ahead
+        # of the plain one, and a much stretchier cloth turned a low brief
+        # into a high-cut one.
+        matches.sort(key=lambda f: (len(f["name"]), f["name"]))
         if not matches:
             return {"assigned": False,
                     "error": f"no bundled fabric matches {name!r}",

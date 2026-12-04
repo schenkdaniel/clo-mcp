@@ -173,6 +173,11 @@ class Placement:
     around: int | None      # None keeps the named point's own position
     top_h: float
     offset: int = 50
+    # Flat pieces stand clear of the body instead of wrapping the part. A
+    # panel wider than the part it is placed on (a trouser front on a leg)
+    # has to be flat, or its far edge starts inside the body and the drape
+    # never frees it.
+    flat: bool = False
 
 
 @dataclass
@@ -252,7 +257,7 @@ class Garment:
     pieces: list[Piece]
     seams: list[Seam]
     elastics: list[Elastic] = field(default_factory=list)
-    fabric: str = "jersey"
+    fabric: str = "knit_jersey"
     options: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     # Lowest barefoot height the garment's top may end up at and still count
@@ -363,7 +368,8 @@ def garment_from_dict(spec: dict[str, Any]) -> Garment:
                 around=(None if place.get("around", 50) is None
                         else int(place.get("around", 50))),
                 top_h=float(place.get("top_h", 1100.0)),
-                offset=int(place.get("offset", 50))),
+                offset=int(place.get("offset", 50)),
+                flat=bool(place.get("flat", False))),
         ))
     seams = [Seam(ref(s["a"]), ref(s["b"]), float(s.get("ease_mm", 0.0)))
              for s in spec.get("seams") or []]
@@ -373,7 +379,7 @@ def garment_from_dict(spec: dict[str, Any]) -> Garment:
         raise ValueError("a garment needs at least one piece")
     return Garment(kind=str(spec.get("kind", "custom")), pieces=pieces,
                    seams=seams, elastics=elastics,
-                   fabric=str(spec.get("fabric", "jersey")),
+                   fabric=str(spec.get("fabric", "knit_jersey")),
                    options=dict(spec.get("options") or {}),
                    worn_above_h=float(spec.get("worn_above_h", 0.0)))
 
@@ -554,8 +560,8 @@ ALIASES = {
                                                      "neck_width_mm": 220}),
     "shorts": ("shorts", {}), "hot pants": ("shorts", {"inseam_mm": 30}),
     "trousers": ("trousers", {}), "pants": ("trousers", {}),
-    "jeans": ("trousers", {"fabric": "denim"}), "leggings": ("trousers", {"leg": "skinny", "ease_mm": -40,
-                                                                          "fabric": "jersey"}),
+    "jeans": ("trousers", {"fabric": "denim"}),
+    "leggings": ("trousers", {"leg": "skinny", "ease_mm": -40, "fabric": "knit_jersey"}),
 }
 
 
@@ -598,8 +604,8 @@ def resolve_style(kind: str, style: str | list[str] | None) -> tuple[dict[str, A
 def brief(body: Body, options: dict[str, Any]) -> Garment:
     """A brief or thong: front, back, two side seams and a crotch seam."""
     o = {"front_drop_mm": 126.0, "back": "bikini", "side_mm": 20.0,
-         "crotch_mm": 45.0, "band_stretch": 0.83, "elastic": True,
-         "fabric": "jersey", **options}
+         "crotch_mm": 45.0, "band_stretch": 0.83, "elastic": False,
+         "fabric": "knit_jersey", **options}
     notes: list[str] = []
     front_drop = float(o["front_drop_mm"])
     # Past a low rise the back stays up: a band that drops as far behind as
@@ -638,6 +644,8 @@ def brief(body: Body, options: dict[str, Any]) -> Garment:
              Seam(("front", "side_l"), ("back", "side_r"))]
     elastics = []
     if o["elastic"]:
+        # The band is already cut shorter than the body. Elastic on top of
+        # that tightens it further and it rides up about 20 mm.
         elastics = [Elastic("front", "waist", 92), Elastic("back", "waist", 92)]
     return Garment("brief", [front, back], seams, elastics, str(o["fabric"]), o,
                    notes, worn_above_h=body.crotch_h * 0.9)
@@ -665,7 +673,7 @@ def _hem_height(body: Body, length: Any) -> float:
 def skirt(body: Body, options: dict[str, Any]) -> Garment:
     """A two-panel skirt with shaped side seams and an elastic waist."""
     o = {"length": "mini", "shape": "a-line", "drop_mm": 20.0, "hip_ease_mm": 30.0,
-         "elastic": True, "fabric": "cotton", **options}
+         "elastic": True, "fabric": "twill", **options}
     drop = float(o["drop_mm"])
     top_h = body.waist_h - drop
     hem_h = _hem_height(body, o["length"])
@@ -808,11 +816,11 @@ def _sleeves(body: Body, o: dict[str, Any], dims: dict[str, float]
     # The straight line from underarm to crown is cut 4% short of the
     # armhole; bowing the cap outwards makes up the rest.
     cap_h = math.sqrt((scye * 0.96) ** 2 - half ** 2)
-    if kind == "long":
-        hem_half = (body.wrist + 60.0) / 2.0
-    else:
-        taper = min(length / max(body.arm_length, 1.0), 1.0)
-        hem_half = half - (half - (body.wrist + 60.0) / 2.0) * taper * 0.6
+    # The hem follows the arm: just over the bicep when short, just over
+    # the wrist when long.
+    taper = min(length / max(body.arm_length, 1.0), 1.0)
+    upper = body.bicep + 40.0 + max(dims["ease"], 0.0) * 0.4
+    hem_half = min((upper + (body.wrist + 60.0 - upper) * taper) / 2.0, half)
 
     def fitted_cap() -> list[XY]:
         start, crown = (half, length), (0.0, length + cap_h)
@@ -862,7 +870,7 @@ def top(body: Body, options: dict[str, Any]) -> Garment:
     """A tank, camisole or tee: front, back, and sleeves if asked for."""
     o = {"length": "hip", "fit": "fitted", "sleeve": "none",
          "neck_depth_mm": 130.0, "neck_width_mm": 190.0, "strap_mm": 60.0,
-         "fabric": "jersey", **options}
+         "fabric": "knit_jersey", **options}
     hems = {"crop": body.underbust_h - 30.0, "waist": body.waist_h - 20.0,
             "hip": body.high_hip_h - 30.0, "tunic": body.low_hip_h - 60.0}
     if isinstance(o["length"], str):
@@ -884,7 +892,7 @@ def dress(body: Body, options: dict[str, Any]) -> Garment:
     """A dress cut in one from shoulder to hem."""
     o = {"length": "knee", "shape": "a-line", "fit": "fitted", "sleeve": "none",
          "neck_depth_mm": 150.0, "neck_width_mm": 200.0, "strap_mm": 50.0,
-         "fabric": "jersey", **options}
+         "fabric": "knit_jersey", **options}
     hem_h = _hem_height(body, o["length"]) if isinstance(o["length"], str) else (
         body.hps_h - float(o["length"]))
     below_hip = max(body.low_hip_h - hem_h, 0.0)
@@ -902,9 +910,9 @@ def dress(body: Body, options: dict[str, Any]) -> Garment:
 
 
 _LEGS = {  # (knee ease, hem ease) over the body's knee and ankle, full girth
-    "skinny": (10.0, 20.0), "slim": (50.0, 90.0), "straight": (110.0, 180.0),
-    "wide": (220.0, 380.0), "baggy": (300.0, 420.0),
-    "barrel": (340.0, 200.0), "flared": (60.0, 330.0),
+    "skinny": (10.0, 20.0), "slim": (70.0, 150.0), "straight": (150.0, 290.0),
+    "wide": (260.0, 460.0), "baggy": (340.0, 480.0),
+    "barrel": (360.0, 220.0), "flared": (60.0, 330.0),
 }
 
 
@@ -918,7 +926,10 @@ def _legs(body: Body, o: dict[str, Any], hem_h: float, kind: str) -> Garment:
     drop = float(o["drop_mm"])
     ease = float(o["ease_mm"])
     top_h = body.waist_h - drop
-    crotch_h = body.crotch_h - 15.0               # a little clearance
+    # The crotch seam has to be at least as long as the body's own rise
+    # between the two waist points, or a woven cuts into the body at the
+    # front. 15 mm of clearance left it about 35 mm short on FV2.1 Mia.
+    crotch_h = body.crotch_h - float(o.get("crotch_ease_mm", 40.0))
     rise = top_h - crotch_h
     length = top_h - hem_h
     inseam = length - rise
@@ -978,10 +989,11 @@ def _legs(body: Body, o: dict[str, Any], hem_h: float, kind: str) -> Garment:
             # Start the ring at the hem for a tidy line order.
             k = next(i for i, e in enumerate(mirrored) if e.name == "hem")
             edges = mirrored[k:] + mirrored[:k]
-        return Piece(name, edges, Placement(cylinder, around, top_h + 15.0))
+        return Piece(name, edges, Placement(cylinder, around, top_h + 15.0,
+                                            offset=100, flat=True))
 
-    front_ext = body.low_hip / 20.0 + 5.0
-    back_ext = body.low_hip / 10.0 + 15.0
+    front_ext = body.low_hip / 20.0
+    back_ext = body.low_hip / 11.0
     # Seen from outside: on the front, the wearer's left leg is on the right.
     pieces = [
         panel("front_l", front_ext, None, "Leg_Front_L", False),
@@ -1014,14 +1026,14 @@ def _legs(body: Body, o: dict[str, Any], hem_h: float, kind: str) -> Garment:
 
 def shorts(body: Body, options: dict[str, Any]) -> Garment:
     o = {"inseam_mm": 80.0, "drop_mm": 50.0, "ease_mm": 60.0, "leg": "straight",
-         "elastic": True, "fabric": "cotton", **options}
-    hem_h = body.crotch_h - 15.0 - float(o["inseam_mm"])
+         "elastic": True, "fabric": "twill", **options}
+    hem_h = body.crotch_h - float(o.get("crotch_ease_mm", 40.0)) - float(o["inseam_mm"])
     return _legs(body, o, hem_h, "shorts")
 
 
 def trousers(body: Body, options: dict[str, Any]) -> Garment:
     o = {"length": "full", "drop_mm": 50.0, "ease_mm": 60.0, "leg": "straight",
-         "elastic": True, "fabric": "cotton", **options}
+         "elastic": True, "fabric": "twill", **options}
     hems = {"cropped": body.calf_h - 40.0, "ankle": body.ankle_h + 30.0,
             "full": body.ankle_h - 30.0}
     if isinstance(o["length"], str):
