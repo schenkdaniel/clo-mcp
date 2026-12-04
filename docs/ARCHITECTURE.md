@@ -24,21 +24,31 @@ CLO's embedded Python cannot serve requests in the background:
 - a polling loop on the main thread freezes CLO's entire interface;
 - there are no Qt bindings available to hang a timer off.
 
-On Windows we ask the OS for a timer and let **CLO's own event loop** deliver
-it. `SetTimer` with a null window posts `WM_TIMER` to the thread's message
-queue, and Qt's event dispatcher calls our callback while pumping messages.
+So we ask the OS for a timer and let **CLO's own event loop** deliver it. Qt
+builds its event dispatcher on the native one, which gives a way in on both
+platforms:
+
+- **Windows** — `SetTimer` with a null window posts `WM_TIMER` to the thread's
+  message queue, and Qt's dispatcher calls our callback while pumping
+  messages.
+- **macOS** — a `CFRunLoopTimer` added to the main run loop in the common
+  modes. Qt's Cocoa dispatcher runs on CFRunLoop, so the timer fires as Qt
+  processes events.
+
 Every request therefore runs on the main thread, between UI events. CLO stays
 usable, and you can watch pattern pieces move as the work happens.
 
 Two consequences worth knowing:
 
-- The `TIMERPROC` object must outlive the function that created it or Python
-  collects it and the next tick jumps into freed memory.
+- The callback object — `TIMERPROC` or `CFRunLoopTimerCallBack` — must outlive
+  the function that created it or Python collects it and the next tick jumps
+  into freed memory.
 - Nothing may escape the callback. An exception crossing a C frame is not
   recoverable, so `tick()` is wrapped unconditionally.
 
-On other platforms there is a bounded blocking loop, which freezes CLO while
-it runs and says so loudly.
+Elsewhere there is a bounded blocking loop, which freezes CLO while it runs
+and says so loudly. CLO ships for Windows and macOS only, so that path exists
+for completeness rather than for use.
 
 ## Thin bridge, fat server
 

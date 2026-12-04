@@ -298,3 +298,56 @@ def test_stop_removes_the_state_file(bridge, plugin):
     assert os.path.exists(path)
     bridge.stop()
     assert not os.path.exists(path)
+
+
+# ---- platform routing for the event-loop timer ---------------------------
+
+def test_timer_backend_is_chosen_by_platform(plugin, monkeypatch):
+    """The timer is the one genuinely platform-specific piece.
+
+    Windows gets a WM_TIMER on the message queue, macOS a CFRunLoopTimer on
+    the main run loop; both are delivered by Qt's own event dispatcher.
+    Neither can be exercised on Linux, so this pins the routing.
+    """
+    b = plugin.Bridge()
+    calls = []
+    monkeypatch.setattr(b, "_start_timer_windows",
+                        lambda: calls.append("win") or True)
+    monkeypatch.setattr(b, "_start_timer_macos",
+                        lambda: calls.append("mac") or True)
+
+    monkeypatch.setattr(plugin.sys, "platform", "win32")
+    assert b._start_timer() is True
+    monkeypatch.setattr(plugin.sys, "platform", "darwin")
+    assert b._start_timer() is True
+    assert calls == ["win", "mac"]
+
+
+def test_unsupported_platform_falls_back_rather_than_pretending(plugin, monkeypatch):
+    b = plugin.Bridge()
+    monkeypatch.setattr(plugin.sys, "platform", "linux")
+    assert b._start_timer() is False
+    assert b.backend == "none"
+
+
+def test_macos_timer_declines_cleanly_when_core_foundation_is_absent(
+    plugin, monkeypatch
+):
+    """On a machine without CoreFoundation this must return False, not raise --
+    a raising timer setup would take the whole bridge down on startup."""
+    monkeypatch.setattr(plugin.Bridge, "_load_core_foundation",
+                        staticmethod(lambda _ctypes: None))
+    b = plugin.Bridge()
+    assert b._start_timer_macos() is False
+
+
+def test_ping_reports_platform_and_backend(bridge):
+    reply = ask(bridge, "ping")
+    assert "platform" in reply["result"]
+    assert "backend" in reply["result"]
+
+
+def test_stop_is_safe_with_no_timer_running(plugin):
+    b = plugin.Bridge()
+    b.stop()  # never started; must not raise
+    assert b.stopped is True

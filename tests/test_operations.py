@@ -425,3 +425,26 @@ def test_the_plugin_file_is_locatable_in_this_install():
     path = find_plugin_file()
     assert path.is_file()
     assert "clo-mcp bridge" in path.read_text()
+
+
+def test_setup_steps_use_the_right_file_picker_for_the_platform(
+    tmp_path, monkeypatch
+):
+    """Pasting a path into a macOS file dialog needs Cmd+Shift+G, which is not
+    discoverable -- someone following the steps has to be told."""
+    import clo_mcp.operations as ops
+    monkeypatch.delenv("USERPROFILE", raising=False)
+    monkeypatch.setattr(ops.os.path, "expanduser", lambda _p: str(tmp_path))
+    (tmp_path / "Documents").mkdir()
+    client = FakeClo()
+    monkeypatch.setattr(client, "available", lambda: False)
+
+    monkeypatch.setattr(ops.sys, "platform", "darwin")
+    mac = Session(client=client).bridge_setup()
+    assert any("Cmd+Shift+G" in step for step in mac["steps"])
+    assert mac["platform"] == "darwin"
+
+    monkeypatch.setattr(ops.sys, "platform", "win32")
+    win = Session(client=client).bridge_setup()
+    assert not any("Cmd+Shift+G" in step for step in win["steps"])
+    assert any("paste this path and open it" in step for step in win["steps"])

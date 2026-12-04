@@ -16,7 +16,7 @@ You watch all of it happen in CLO as it works.
 
 ## What you need
 
-- **Windows** — CLO 3D is a Windows application and this has to run alongside it
+- **Windows or macOS** — this runs alongside CLO on the same machine
 - **CLO 3D**, with your own licence
 - **Claude Desktop** — [download here](https://claude.ai/download)
 
@@ -41,6 +41,7 @@ Open CLO 3D, then in Claude Desktop just type:
 Claude copies a small file into your **Documents** folder and talks you
 through registering it in CLO — it is five clicks inside CLO's Plugin menu,
 and Claude gives you the exact path to paste so you are not hunting for it.
+It adapts the steps to whichever machine you are on.
 
 When that is done, type:
 
@@ -127,6 +128,10 @@ CLO's, not this package's:
 
 Mine:
 
+- The macOS event-loop timer (`CFRunLoopTimer` on the main run loop) is the
+  counterpart of the Windows one and rests on Qt's Cocoa dispatcher being
+  built on CFRunLoop. The routing is tested; the timer itself has not been
+  run on a Mac yet.
 - Side classification splits on the piece's vertical centreline, which is
   right for an upright panel (trouser leg, bodice front, sleeve) and wrong for
   a piece that wraps back on itself.
@@ -198,6 +203,10 @@ at startup.
 claude mcp add clo3d -- clo-mcp
 ```
 
+CLO's Plug-in Manager takes `.py` on both platforms (alongside `.dll` on
+Windows and `.dylib` on macOS). Python plug-in menu registration on macOS was
+broken until CLO API V9.1.0 fixed it, so on macOS you want that or newer.
+
 **Claude Desktop, by hand** (the `.mcpb` bundle is the easier route):
 Settings -> Developer -> Edit Config. Find your interpreter with
 `python -c "import sys; print(sys.executable)"`, then:
@@ -220,9 +229,13 @@ silently, which is correct for an stdio server. `ModuleNotFoundError: mcp`
 means the install did not take; `ModuleNotFoundError: clo_mcp` means you are
 in the wrong Python.
 
-**Install into Windows Python, not WSL.** The bridge listens on Windows'
-loopback and writes its token to your Windows home directory, so a server
-under WSL will not find it.
+On macOS the config lives at
+`~/Library/Application Support/Claude/claude_desktop_config.json`, and
+`python3` is usually the right interpreter name.
+
+**On Windows, install into Windows Python, not WSL.** The bridge listens on
+Windows' loopback and writes its token to your Windows home directory, so a
+server under WSL will not find it.
 
 **Not claude.ai.** Custom connectors on the website are brokered from
 Anthropic's cloud and need a public HTTPS URL on port 443. This has to run on
@@ -247,7 +260,7 @@ pip install -e '.[dev]'
 pytest
 ```
 
-94 tests, none of which need CLO. The geometry, invariants and planner are
+100 tests, none of which need CLO. The geometry, invariants and planner are
 pure functions, and the bridge and full tool stack are tested against fakes —
 including a fake that reports success while silently ignoring every edit,
 which is the failure mode that matters most.

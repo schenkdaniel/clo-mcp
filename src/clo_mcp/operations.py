@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -63,16 +64,29 @@ def find_plugin_file() -> Path:
 
 
 def _documents_dir() -> Path:
-    """Somewhere the user can actually find in a file picker."""
+    """Somewhere the user can actually find in a file picker.
+
+    Documents on both Windows and macOS; a dotfolder only as a last resort,
+    since the point is that a person has to browse to this file by hand.
+    """
+    roots = []
     profile = os.environ.get("USERPROFILE")
     if profile:
-        docs = Path(profile) / "Documents"
+        roots.append(Path(profile))
+    roots.append(Path(os.path.expanduser("~")))
+    for root in roots:
+        docs = root / "Documents"
         if docs.is_dir():
             return docs
-    docs = Path(os.path.expanduser("~")) / "Documents"
-    if docs.is_dir():
-        return docs
     return Path(os.path.expanduser("~")) / ".clo-mcp"
+
+
+def _picker_hint() -> str:
+    """How to paste a path into this platform's file dialog."""
+    if sys.platform == "darwin":
+        return ("In the file dialog press Cmd+Shift+G, paste this path and "
+                "press Return: {path}")
+    return "In the file picker, paste this path and open it: {path}"
 
 
 @dataclass
@@ -157,7 +171,7 @@ class Session:
                 "Open CLO 3D.",
                 "In the top menu, click the Plugin tab, then Plug-in Manager.",
                 "Click + ADD.",
-                f"In the file picker, paste this path and open it: {target}",
+                _picker_hint().format(path=target),
                 "Give it a name (anything, e.g. 'Claude bridge') and click OK.",
                 "Launch it from the Plugin tab. A message appears saying it is "
                 "listening on 127.0.0.1.",
@@ -168,6 +182,7 @@ class Session:
                 "Python plug-ins load automatically every time CLO starts. On "
                 "older builds, launch it from the Plugin tab each session."
             ),
+            "platform": sys.platform,
             "copied_from": str(source),
         }
 

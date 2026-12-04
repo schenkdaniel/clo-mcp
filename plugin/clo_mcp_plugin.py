@@ -20,12 +20,19 @@ started from a script is frozen the moment that script returns, and a polling
 loop on the main thread freezes CLO's whole interface.  There are no Qt
 bindings available to hang a timer off, either.
 
-So on Windows the bridge asks the OS for a timer and lets *CLO's own event
-loop* deliver it: ``SetTimer`` with a null window posts ``WM_TIMER`` to the
-thread's queue, and Qt's event dispatcher calls our callback while it pumps
-messages.  Every request therefore runs on the main thread, between UI events,
-and CLO stays usable while the bridge listens.  Sockets are non-blocking and
-each tick does only as much work as is already waiting.
+So the bridge asks the OS for a timer and lets *CLO's own event loop* deliver
+it.  Both platforms have a way in, because Qt builds its event dispatcher on
+the native one:
+
+- **Windows**: ``SetTimer`` with a null window posts ``WM_TIMER`` to the
+  thread's message queue, and Qt's dispatcher calls our callback while it
+  pumps messages.
+- **macOS**: a ``CFRunLoopTimer`` added to the main run loop in the common
+  modes, which Qt's Cocoa dispatcher is itself built on.
+
+Either way every request runs on the main thread, between UI events, and CLO
+stays usable while the bridge listens.  Sockets are non-blocking and each tick
+does only as much work as is already waiting.
 
 This file stays deliberately thin: it is a generic, authenticated RPC into
 CLO's API plus a small number of batched operations.  All the pattern
@@ -128,9 +135,12 @@ def _jsonable(value, depth=0):
 # --------------------------------------------------------------------------
 
 def op_ping(_params):
+    bridge = _builtins_dict().get(_SENTINEL)
     return {
         "protocol": PROTOCOL_VERSION,
         "python": sys.version.split()[0],
+        "platform": sys.platform,
+        "backend": getattr(bridge, "backend", "unknown"),
         "modules": sorted(_modules()),
     }
 
@@ -324,6 +334,9 @@ class Bridge(object):
         self.clients = {}
         self.timer_id = None
         self._timer_proc = None
+        self._cf = None
+        self._cf_timer = None
+        self.backend = "none"
         self.stopped = False
         self.served = 0
 
@@ -338,8 +351,8 @@ class Bridge(object):
                   "unresponsive until you stop the bridge.")
             self._blocking_loop()
             return
-        print("[clo-mcp] listening on 127.0.0.1:%d (protocol %d)"
-              % (self.port, PROTOCOL_VERSION))
+        print("[clo-mcp] listening on 127.0.0.1:%d (protocol %d, %s)"
+              % (self.port, PROTOCOL_VERSION, self.backend))
         print("[clo-mcp] token written to %s" % STATE_FILE)
         print("[clo-mcp] CLO stays usable; requests run between UI events.")
 
@@ -392,9 +405,15 @@ class Bridge(object):
             pass
 
     def _start_timer(self):
-        """Hang a tick off CLO's own event loop.  Windows only."""
-        if not sys.platform.startswith("win"):
-            return False
+        """Hang a tick off CLO's own event loop, whichever OS this is."""
+        if sys.platform.startswith("win"):
+            return self._start_timer_windows()
+        if sys.platform == "darwin":
+            return self._start_timer_macos()
+        return False
+
+    def _start_timer_windows(self):
+        """A thread-level WM_TIMER, dispatched by Qt's message pump."""
         try:
             import ctypes
             from ctypes import wintypes
@@ -427,10 +446,108 @@ class Bridge(object):
             if not timer_id:
                 return False
             self.timer_id = timer_id
+            self.backend = "win32-settimer"
             return True
         except Exception:
             traceback.print_exc()
             return False
+
+    def _start_timer_macos(self):
+        """A CFRunLoopTimer on the main run loop.
+
+        Qt's Cocoa event dispatcher runs on CFRunLoop, so a timer in the
+        common modes fires while Qt processes events -- the same arrangement
+        as the Windows message-queue timer, through a different door.
+        """
+        try:
+            import ctypes
+            import ctypes.util
+        except Exception:
+            return False
+        try:
+            cf = self._load_core_foundation(ctypes)
+            if cf is None:
+                return False
+
+            CFAbsoluteTime = ctypes.c_double
+            CFTimeInterval = ctypes.c_double
+            CFOptionFlags = ctypes.c_ulong
+            CFIndex = ctypes.c_long
+            callback_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+
+            cf.CFAbsoluteTimeGetCurrent.restype = CFAbsoluteTime
+            cf.CFAbsoluteTimeGetCurrent.argtypes = []
+            cf.CFRunLoopGetMain.restype = ctypes.c_void_p
+            cf.CFRunLoopGetMain.argtypes = []
+            cf.CFRunLoopTimerCreate.restype = ctypes.c_void_p
+            cf.CFRunLoopTimerCreate.argtypes = [
+                ctypes.c_void_p,   # allocator
+                CFAbsoluteTime,    # fireDate
+                CFTimeInterval,    # interval
+                CFOptionFlags,     # flags
+                CFIndex,           # order
+                callback_type,     # callout
+                ctypes.c_void_p,   # context
+            ]
+            cf.CFRunLoopAddTimer.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ]
+            cf.CFRunLoopTimerInvalidate.argtypes = [ctypes.c_void_p]
+            cf.CFRelease.argtypes = [ctypes.c_void_p]
+
+            def _on_tick(_timer, _info):
+                # Same rule as on Windows: nothing may cross the C frame.
+                try:
+                    self.tick()
+                except Exception:
+                    traceback.print_exc()
+
+            # Must outlive this function; see the Windows note.
+            self._timer_proc = callback_type(_on_tick)
+
+            interval = TICK_MS / 1000.0
+            timer = cf.CFRunLoopTimerCreate(
+                None,
+                cf.CFAbsoluteTimeGetCurrent() + interval,
+                interval,
+                0,
+                0,
+                self._timer_proc,
+                None,
+            )
+            if not timer:
+                return False
+            main_loop = cf.CFRunLoopGetMain()
+            if not main_loop:
+                cf.CFRelease(timer)
+                return False
+            modes = ctypes.c_void_p.in_dll(cf, "kCFRunLoopCommonModes")
+            cf.CFRunLoopAddTimer(main_loop, timer, modes)
+
+            self._cf = cf
+            self._cf_timer = timer
+            self.backend = "darwin-cfrunloop"
+            return True
+        except Exception:
+            traceback.print_exc()
+            return False
+
+    @staticmethod
+    def _load_core_foundation(ctypes_mod):
+        path = ("/System/Library/Frameworks/CoreFoundation.framework"
+                "/CoreFoundation")
+        try:
+            return ctypes_mod.CDLL(path)
+        except OSError:
+            pass
+        import ctypes.util
+        found = ctypes.util.find_library("CoreFoundation")
+        if not found:
+            return None
+        try:
+            return ctypes_mod.CDLL(found)
+        except OSError:
+            return None
 
     def _blocking_loop(self):
         """Last resort for platforms with no usable timer.
@@ -453,6 +570,13 @@ class Bridge(object):
             except Exception:
                 pass
             self.timer_id = None
+        if self._cf_timer and self._cf:
+            try:
+                self._cf.CFRunLoopTimerInvalidate(self._cf_timer)
+                self._cf.CFRelease(self._cf_timer)
+            except Exception:
+                pass
+            self._cf_timer = None
         for conn in list(self.clients):
             try:
                 conn.close()
