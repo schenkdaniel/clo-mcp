@@ -29,7 +29,8 @@ SURFACE = {
         "SetArrangementPosition", "GetArrangementOfPattern",
         "SetPatternPieceName", "SetPatternPieceElastic",
         "SetPatternPieceElasticStrengthRatio", "SetPatternHide3D",
-        "SetArrangementShapeStyle",
+        "SetArrangementShapeStyle", "AddSeamlinePairGroupPartial",
+        "CreateInternalShapeWithPoints", "SetPatternLayer",
         "GetSeamlinePairGroupListInPattern",
     ],
     "export_api": ["ExportZPrjW"],
@@ -55,6 +56,9 @@ class FakeBody(BridgeClient):
         self.falls = falls
         self.pieces = []                # dicts: points, name, arr, pos, hidden
         self.seams = []
+        self.partial = []
+        self.inner = {}
+        self.patch_seams = []
         self.elastic = []
         self.created = 0
         self.simulated = 0
@@ -135,6 +139,20 @@ class FakeBody(BridgeClient):
             return None
         if fn == "GetSeamlinePairGroupListInPattern":
             return []
+        if fn == "AddSeamlinePairGroupPartial":
+            pa, la, s0, s1, da, pb, lb, t0, t1, db = a
+            assert 0.0 <= s0 < s1 <= 1.0
+            self.partial.append((pa, la, round(s0, 3), round(s1, 3), pb, lb))
+            return 0               # success is zero, which is falsy
+        if fn == "CreateInternalShapeWithPoints":
+            self.inner.setdefault(int(a[0]), []).append(a[1])
+            return len(self.inner[int(a[0])]) - 1
+        if fn == "SetPatternLayer":
+            self.pieces[int(a[0])]["layer"] = a[1]
+            return None
+        if fn == "AddSeamlinePairGroup" and len(a) == 7:
+            self.patch_seams.append(tuple(a))
+            return True
         if fn == "AddSeamlinePairGroup":
             pa, la, pb, lb, da, db = a
             if max(pa, pb) >= len(self.pieces):
@@ -406,6 +424,12 @@ def test_replace_false_adds_alongside(make):
     assert all(pa >= 2 and pb >= 2 for pa, _, pb, *_ in s.client.seams[2:])
 
 
+def test_pockets_are_left_off_when_the_rise_cannot_hold_them(make):
+    out = make().draft_garment("jeans", options={"drop_mm": 200})
+    assert out["patches"] == []
+    assert any("pockets left off" in n for n in out["notes"])
+
+
 def test_a_tee_sews_each_half_cap_to_its_own_armhole(make):
     s = make()
     out = s.draft_garment("tee")
@@ -416,12 +440,55 @@ def test_a_tee_sews_each_half_cap_to_its_own_armhole(make):
 def test_trousers_make_four_panels_on_the_leg_cylinders(make):
     s = make()
     out = s.draft_garment("trousers", style="wide leg")
-    assert out["created"]
-    assert {p["arr"] for p in s.client.pieces} == {
+    assert out["created"] and "unsewn" not in out
+    panels = [p for p in s.client.pieces if p["name"] != "waistband"]
+    assert {p["arr"] for p in panels} == {
         "Leg_Front_L", "Leg_Front_R", "Leg_Back_L", "Leg_Back_R"}
     # Curved onto a leg, the centre of each panel starts inside the body and
     # the front seam never closes. Flat, it does.
-    assert all(p.get("shape") == "Flat" for p in s.client.pieces)
+    assert all(p.get("shape") == "Flat" for p in panels)
+
+
+def test_the_waistband_is_sewn_to_each_panel_in_turn_and_centred_on_the_back(make):
+    s = make()
+    out = s.draft_garment("trousers")
+    c = s.client
+    band = out["piece_indices"]["waistband"]
+    spans = [(s0, s1) for pa, _la, s0, s1, _pb, _lb in c.partial if pa == band]
+    assert spans == [(0.0, 0.25), (0.25, 0.5), (0.5, 0.75), (0.75, 1.0)]
+    # Left front, left back, right back, right front: ends meet at the front.
+    order = [pb for *_, pb, _lb in c.partial]
+    names = {v: k for k, v in out["piece_indices"].items()}
+    assert [names[i] for i in order] == ["front_l", "back_l", "back_r", "front_r"]
+    # Centred on the front instead, the whole garment twisted round the body.
+    assert c.pieces[band]["pos"][0] == 0
+    assert out["elastic_applied"] == []
+
+
+def test_no_waistband_falls_back_to_an_elastic_waist(make):
+    s = make()
+    out = s.draft_garment("shorts", style="elastic waist")
+    assert "waistband" not in out["piece_indices"]
+    assert len(out["elastic_applied"]) == 4
+
+
+def test_jeans_get_back_pockets_sewn_on_three_sides(make):
+    s = make()
+    out = s.draft_garment("jeans")
+    c = s.client
+    assert [p["name"] for p in out["patches"]] == ["pocket_r", "pocket_l"]
+    assert all(p["made"] and p["sewn"] == [True, True, True] for p in out["patches"])
+    # Bottom and both sides, each to the same-numbered internal line, both
+    # running the same way.
+    assert len(c.patch_seams) == 6
+    assert all(seam[1] == seam[4] and seam[5:] == (True, True) for seam in c.patch_seams)
+    pocket = c.pieces[out["piece_indices"]["pocket_r"]]
+    assert pocket["layer"] == 1 and pocket["shape"] == "Flat"
+    # The internal rectangle is drawn where the host panel actually is.
+    host = out["piece_indices"]["back_r"]
+    xs = [q[0] for q in c.pieces[host]["points"]]
+    rect = c.inner[host][0]
+    assert min(xs) < rect[0][0] and rect[1][0] < max(xs)
 
 
 def test_elastic_goes_on_the_named_edges(make):
@@ -537,3 +604,13 @@ def test_a_twist_turns_the_hem_and_leaves_the_seat_alone():
     assert b.edges[0].start[0] == pytest.approx(a.edges[0].start[0] - 20)
     back_a, back_b = plain.piece("back_r"), turned.piece("back_r")
     assert back_b.edges[0].start[0] == pytest.approx(back_a.edges[0].start[0] + 20)
+
+
+def test_his_first_request_reads_the_way_he_meant_it():
+    opts, unknown = resolve_style(
+        "trousers", "baggy lowrise with slight barrel S twist")
+    assert unknown == []
+    assert opts["leg"] == "barrel" and opts["ease_mm"] == 140
+    assert opts["drop_mm"] == 100 and opts["twist_mm"] == 20
+    # On its own, baggy still means a baggy leg.
+    assert resolve_style("trousers", "baggy")[0]["leg"] == "baggy"

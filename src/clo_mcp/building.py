@@ -242,6 +242,7 @@ class Builder:
 
         # -- create, checking every piece -----------------------------------
         made: dict[str, int] = {}
+        origin: dict[str, tuple[float, float]] = {}
         cursor = 0.0
         if others:
             cursor = 2500.0
@@ -257,6 +258,7 @@ class Builder:
                            f"({piece.width:.0f} x {piece.height:.0f} mm)")
                 break
             made[piece.name] = index
+            origin[piece.name] = (cursor - min_x, -min_y)
             cursor += piece.width + PIECE_GAP_MM
             if self.has("SetPatternPieceName"):
                 try:
@@ -289,9 +291,19 @@ class Builder:
         sewn, unsewn = [], []
         for seam in garment.seams:
             pa, pb = garment.piece(seam.a[0]), garment.piece(seam.b[0])
-            ok = self.call("AddSeamlinePairGroup",
-                           made[pa.name], pa.edge_index(seam.a[1]),
-                           made[pb.name], pb.edge_index(seam.b[1]), True, False)
+            if seam.a_span is None:
+                ok = self.call("AddSeamlinePairGroup",
+                               made[pa.name], pa.edge_index(seam.a[1]),
+                               made[pb.name], pb.edge_index(seam.b[1]), True, False)
+            else:
+                # Returns 0 on success and a negative code on failure, so it
+                # must not be tested for truth.
+                code = self.call("AddSeamlinePairGroupPartial",
+                                 made[pa.name], pa.edge_index(seam.a[1]),
+                                 float(seam.a_span[0]), float(seam.a_span[1]), True,
+                                 made[pb.name], pb.edge_index(seam.b[1]),
+                                 0.0, 1.0, False)
+                ok = code == 0
             label = f"{seam.a[0]}.{seam.a[1]} to {seam.b[0]}.{seam.b[1]}"
             (sewn if ok else unsewn).append(label)
         out["sewn"] = sewn
@@ -304,6 +316,16 @@ class Builder:
             placed[piece.name] = self._place(piece, made[piece.name], points,
                                              scale, heel)
         out["placement"] = placed
+
+        # -- patches ----------------------------------------------------------
+        patched = []
+        for patch in garment.patches:
+            done = self._patch(garment, patch, made, origin, cursor, points,
+                               scale, heel)
+            cursor += patch.width + PIECE_GAP_MM
+            patched.append(done)
+        if patched:
+            out["patches"] = patched
 
         # -- elastic, fabric --------------------------------------------------
         elastic = []
@@ -370,6 +392,59 @@ class Builder:
         out["next"] = ("call clo_look to see it. To change it, call "
                        "clo_redraft with the options or style words to change.")
         return out
+
+    def _patch(self, garment: Garment, patch: Any, made: dict[str, int],
+               origin: dict[str, tuple[float, float]], cursor: float,
+               points: dict[str, int], scale: dict[str, Any], heel: float
+               ) -> dict[str, Any]:
+        """Sew a rectangle onto a piece along its sides and bottom.
+
+        The host gets an internal rectangle where the patch goes, and the
+        patch's bottom and two sides are sewn to the matching internal lines.
+        Patch and rectangle are both drawn anticlockwise and lie the same way
+        up, so here the two sides of each seam run the SAME direction.
+        """
+        host = garment.piece(patch.on)
+        ox, oy = origin[host.name]
+        x0, y0 = patch.x + ox, patch.y + oy
+        w, h = patch.width, patch.height
+        info: dict[str, Any] = {"name": patch.name, "on": patch.on}
+        if not (self.has("CreateInternalShapeWithPoints")):
+            info["made"] = False
+            return info
+        shape = self.call("CreateInternalShapeWithPoints", made[host.name],
+                          [[x0, y0, 0], [x0 + w, y0, 0], [x0 + w, y0 + h, 0],
+                           [x0, y0 + h, 0]], True)
+        index = self.call("CreatePatternWithPoints",
+                          [[cursor, 0.0, 0], [cursor + w, 0.0, 0],
+                           [cursor + w, h, 0], [cursor, h, 0]])
+        index = int(index) if isinstance(index, (int, float)) else -1
+        if index < 0:
+            info["made"] = False
+            return info
+        made[patch.name] = index
+        if self.has("SetPatternPieceName"):
+            self.call("SetPatternPieceName", index, patch.name)
+        info["sewn"] = [bool(self.call("AddSeamlinePairGroup", index, line,
+                                       made[host.name], int(shape), line,
+                                       True, True)) for line in (0, 1, 3)]
+        # On the same body part as its host, standing further off, and on an
+        # outer layer so the drape lays it on top rather than through.
+        hp = host.placement
+        top_h = hp.top_h - (host.height - (patch.y - host.bounds()[1] + h))
+        from .garments import Piece as _Piece, Edge as _Edge, Placement as _Placement
+        ghost = _Piece(patch.name, [_Edge("b", (0.0, 0.0)), _Edge("r", (w, 0.0)),
+                                    _Edge("t", (w, h)), _Edge("l", (0.0, h))],
+                       _Placement(hp.cylinder, hp.around, top_h,
+                                  offset=hp.offset + 70, flat=True))
+        info["placement"] = self._place(ghost, index, points, scale, heel)
+        if self.has("SetPatternLayer"):
+            try:
+                self.call("SetPatternLayer", index, 1)
+            except BridgeError:
+                pass
+        info["made"] = True
+        return info
 
     def _line_count(self, index: int) -> int | None:
         if not self.has("GetPatternLineInfo"):

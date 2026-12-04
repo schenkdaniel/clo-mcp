@@ -242,6 +242,24 @@ class Seam:
     b: tuple[str, str]
     ease_mm: float = 0.0     # how much longer side a is meant to be
     note: str = ""
+    # Sew only part of side a, as fractions along the edge. This is how one
+    # long edge (a waistband) is sewn to several shorter ones in turn.
+    a_span: tuple[float, float] | None = None
+
+    def a_fraction(self) -> float:
+        return 1.0 if self.a_span is None else self.a_span[1] - self.a_span[0]
+
+
+@dataclass
+class Patch:
+    """A rectangle sewn flat onto a piece on three sides: a patch pocket."""
+
+    name: str
+    on: str
+    x: float          # bottom-left corner, in the host piece's coordinates
+    y: float
+    width: float
+    height: float
 
 
 @dataclass
@@ -263,6 +281,7 @@ class Garment:
     # Lowest barefoot height the garment's top may end up at and still count
     # as being worn. Below it, the drape fell.
     worn_above_h: float = 0.0
+    patches: list[Patch] = field(default_factory=list)
 
     def piece(self, name: str) -> Piece:
         for p in self.pieces:
@@ -300,11 +319,14 @@ class Garment:
                 problems.append(f"{p.name}: outline crosses itself")
         for s in self.seams:
             try:
-                la = self.piece(s.a[0]).edge_length(s.a[1])
+                la = self.piece(s.a[0]).edge_length(s.a[1]) * s.a_fraction()
                 lb = self.piece(s.b[0]).edge_length(s.b[1])
             except KeyError as exc:
                 problems.append(f"seam {s.a} to {s.b}: {exc.args[0]}")
                 continue
+            if s.a_span is not None and not 0.0 <= s.a_span[0] < s.a_span[1] <= 1.0:
+                problems.append(f"seam {s.a[0]}.{s.a[1]}: span {s.a_span} is "
+                                "not a rising pair of fractions within 0..1")
             gap = la - (lb + s.ease_mm)
             if abs(gap) > SEAM_TOL_MM:
                 problems.append(
@@ -315,6 +337,15 @@ class Garment:
                 self.piece(el.piece).edge_index(el.edge)
             except KeyError as exc:
                 problems.append(f"elastic: {exc.args[0]}")
+        for patch in self.patches:
+            try:
+                x0, y0, x1, y1 = self.piece(patch.on).bounds()
+            except KeyError as exc:
+                problems.append(f"patch {patch.name}: {exc.args[0]}")
+                continue
+            if not (x0 < patch.x and patch.x + patch.width < x1
+                    and y0 < patch.y and patch.y + patch.height < y1):
+                problems.append(f"patch {patch.name} does not fit on {patch.on}")
         return problems
 
     def summary(self) -> dict[str, Any]:
@@ -332,11 +363,12 @@ class Garment:
             },
             "seams": [
                 {"a": f"{s.a[0]}.{s.a[1]}", "b": f"{s.b[0]}.{s.b[1]}",
-                 "a_mm": round(self.piece(s.a[0]).edge_length(s.a[1]), 1),
+                 "a_mm": round(self.piece(s.a[0]).edge_length(s.a[1]) * s.a_fraction(), 1),
                  "b_mm": round(self.piece(s.b[0]).edge_length(s.b[1]), 1)}
                 for s in self.seams
             ],
             "elastic": [f"{e.piece}.{e.edge} to {e.ratio}%" for e in self.elastics],
+            "patches": [f"{p.name} on {p.on}" for p in self.patches],
             "notes": list(self.notes),
         }
 
@@ -371,8 +403,13 @@ def garment_from_dict(spec: dict[str, Any]) -> Garment:
                 offset=int(place.get("offset", 50)),
                 flat=bool(place.get("flat", False))),
         ))
-    seams = [Seam(ref(s["a"]), ref(s["b"]), float(s.get("ease_mm", 0.0)))
+    seams = [Seam(ref(s["a"]), ref(s["b"]), float(s.get("ease_mm", 0.0)),
+                  a_span=(tuple(float(v) for v in s["a_span"])  # type: ignore[arg-type]
+                          if s.get("a_span") else None))
              for s in spec.get("seams") or []]
+    patches = [Patch(str(q["name"]), str(q["on"]), float(q["x"]), float(q["y"]),
+                     float(q["width"]), float(q["height"]))
+               for q in spec.get("patches") or []]
     elastics = [Elastic(str(e["piece"]), str(e["edge"]), int(e.get("ratio", 80)))
                 for e in spec.get("elastic") or []]
     if not pieces:
@@ -380,7 +417,7 @@ def garment_from_dict(spec: dict[str, Any]) -> Garment:
     return Garment(kind=str(spec.get("kind", "custom")), pieces=pieces,
                    seams=seams, elastics=elastics,
                    fabric=str(spec.get("fabric", "knit_jersey")),
-                   options=dict(spec.get("options") or {}),
+                   options=dict(spec.get("options") or {}), patches=patches,
                    worn_above_h=float(spec.get("worn_above_h", 0.0)))
 
 
@@ -514,16 +551,22 @@ VOCABULARY: dict[str, dict[str, dict[str, Any]]] = {
         "micro": {"inseam_mm": 30}, "hot pants": {"inseam_mm": 30},
         "short": {"inseam_mm": 80}, "mid thigh": {"inseam_mm": 150},
         "bermuda": {"inseam_mm": 300}, "knee": {"inseam_mm": 340},
+        "back pockets": {"back_pockets": True}, "pockets": {"back_pockets": True},
+        "elastic waist": {"waistband_mm": 0}, "no waistband": {"waistband_mm": 0},
     },
     "trousers": {
         "cropped": {"length": "cropped"}, "ankle": {"length": "ankle"},
         "full length": {"length": "full"},
         "skinny": {"leg": "skinny"}, "slim": {"leg": "slim"},
         "straight": {"leg": "straight"}, "wide": {"leg": "wide"},
-        "wide leg": {"leg": "wide"}, "baggy": {"leg": "baggy"},
+        "wide leg": {"leg": "wide"}, "baggy": {"ease_mm": 140, "leg?": "baggy"},
         "barrel": {"leg": "barrel"}, "flared": {"leg": "flared"},
         "bootcut": {"leg": "flared"},
-        "slight twist": {"twist_mm": 12}, "s twist": {"twist_mm": 20},
+        "back pockets": {"back_pockets": True}, "pockets": {"back_pockets": True},
+        "no pockets": {"back_pockets": False},
+        "elastic waist": {"waistband_mm": 0}, "no waistband": {"waistband_mm": 0},
+        "slight twist": {"twist_mm": 12}, "slight s twist": {"twist_mm": 12},
+        "s twist": {"twist_mm": 20},
         "twisted": {"twist_mm": 25}, "twist": {"twist_mm": 20},
         "twisted seam": {"twist_mm": 25},
     },
@@ -563,7 +606,7 @@ ALIASES = {
                                                      "neck_width_mm": 220}),
     "shorts": ("shorts", {}), "hot pants": ("shorts", {"inseam_mm": 30}),
     "trousers": ("trousers", {}), "pants": ("trousers", {}),
-    "jeans": ("trousers", {"fabric": "denim"}),
+    "jeans": ("trousers", {"fabric": "denim", "back_pockets": True}),
     "leggings": ("trousers", {"leg": "skinny", "ease_mm": -40, "fabric": "knit_jersey"}),
 }
 
@@ -587,13 +630,28 @@ def resolve_style(kind: str, style: str | list[str] | None) -> tuple[dict[str, A
     text = " ".join(style) if isinstance(style, (list, tuple)) else str(style)
     text = " " + re.sub(r"[,;/]+", " ", text.lower()).strip() + " "
     text = re.sub(r"\s+", " ", text)
+    for joined, apart in (("lowrise", "low rise"), ("highrise", "high rise"),
+                          ("midrise", "mid rise"), ("low-rise", "low rise"),
+                          ("high-rise", "high rise"), ("mid-rise", "mid rise"),
+                          ("wide-leg", "wide leg"), ("s-twist", "s twist")):
+        text = text.replace(joined, apart)
     words = VOCABULARY.get(kind, {})
     options: dict[str, Any] = {}
+    soft: dict[str, Any] = {}
     for phrase in sorted(words, key=len, reverse=True):
         token = f" {phrase} "
         if token in text:
-            options.update(words[phrase])
+            for key, value in words[phrase].items():
+                # A key ending in "?" is what the word implies unless
+                # another word says otherwise: "baggy" means a baggy leg,
+                # but "baggy barrel" is a barrel leg cut baggy.
+                if key.endswith("?"):
+                    soft[key[:-1]] = value
+                else:
+                    options[key] = value
             text = text.replace(token, " ")
+    for key, value in soft.items():
+        options.setdefault(key, value)
     filler = {"and", "with", "a", "the", "very", "slightly", "slight", "bit", "of", "style", "seam",
               "rise", "waisted", "cut", "length", "fit", "leg", "neck", "sleeve"}
     unknown = [w for w in text.split() if w not in filler]
@@ -1019,9 +1077,46 @@ def _legs(body: Body, o: dict[str, Any], hem_h: float, kind: str) -> Garment:
         Seam(("front_l", "inseam"), ("back_l", "inseam")),
         Seam(("front_r", "inseam"), ("back_r", "inseam")),
     ]
-    elastics = [Elastic(p.name, "waist", 92) for p in pieces] if o.get("elastic", True) else []
-    g = Garment(kind, pieces, seams, elastics, str(o["fabric"]), o,
-                worn_above_h=body.low_hip_h)
+    notes: list[str] = []
+    band_h = float(o.get("waistband_mm", 40.0))
+    elastics: list[Elastic] = []
+    if band_h > 0:
+        # One strip right round, its ends meeting at centre front. Read left
+        # to right from outside it passes the wearer's left front, left
+        # back, right back and right front, so it is placed centred on the
+        # back. Cut 3% short of the waist it is sewn to, so it grips.
+        order = ["front_l", "back_l", "back_r", "front_r"]
+        waists = [next(p for p in pieces if p.name == n).edge_length("waist")
+                  for n in order]
+        total = sum(waists)
+        band_len = total * 0.97
+        band = Piece("waistband", [
+            Edge("bottom", (-band_len / 2.0, 0.0)), Edge("end_r", (band_len / 2.0, 0.0)),
+            Edge("top", (band_len / 2.0, band_h)), Edge("end_l", (-band_len / 2.0, band_h)),
+        ], Placement("Body_Front_Center_5", 0, top_h + band_h + 10.0, offset=100))
+        pieces.append(band)
+        run = 0.0
+        for name, w in zip(order, waists):
+            seams.append(Seam(("waistband", "bottom"), (name, "waist"),
+                              ease_mm=round(w * 0.97 - w, 3),
+                              a_span=(run / total, (run + w) / total)))
+            run += w
+        seams.append(Seam(("waistband", "end_r"), ("waistband", "end_l")))
+    elif o.get("elastic", True):
+        elastics = [Elastic(p.name, "waist", 92) for p in pieces]
+
+    patches: list[Patch] = []
+    if o.get("back_pockets"):
+        pw, ph = 130.0, 140.0
+        y0 = length - 70.0 - ph
+        if y0 < inseam + 10.0:
+            notes.append("back pockets left off: the rise is too short to fit them")
+        else:
+            x0 = hip_q / 2.0 - pw / 2.0 + 10.0
+            patches = [Patch("pocket_r", "back_r", x0, y0, pw, ph),
+                       Patch("pocket_l", "back_l", -(x0 + pw), y0, pw, ph)]
+    g = Garment(kind, pieces, seams, elastics, str(o["fabric"]), o, notes,
+                worn_above_h=body.low_hip_h, patches=patches)
     # Front and back leg seams differ a little because the back fork
     # reaches further; ease the difference rather than refuse it, as a
     # cutter would. More than 4% is a drafting fault and is left to fail.
