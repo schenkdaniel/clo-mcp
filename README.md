@@ -29,11 +29,19 @@ terminal.
 
 1. Download **`clo-mcp.mcpb`** from the
    [Releases page](https://github.com/schenkdaniel/clo-mcp/releases).
-2. Double-click it. Claude Desktop opens and offers to install it.
-3. Click **Install**.
+2. In Claude Desktop, go to **Settings → Desktop app** and click **Manage**
+   next to **Extensions**. On the older settings layout it is just
+   **Settings → Extensions**.
+3. Click **Advanced settings**, and find the **Extension Developer** section.
+4. Click **Install Extension…**, pick the `clo-mcp.mcpb` you downloaded, and
+   follow the prompts.
 
-If someone sent you the `.mcpb` file directly, double-click that instead —
-same thing.
+> Double-clicking the file works only if your installer registered `.mcpb`
+> with the operating system, and often it has not — Windows will just ask
+> which app to open it with. Use the steps above instead; they always work.
+
+To check it took, click the **+** below the chat box and look under
+**Connectors**.
 
 ### Step 2 — connect CLO
 
@@ -115,6 +123,7 @@ Claude to restore the checkpoint.
 
 | What you see | What it means |
 |---|---|
+| Windows asks which app to open the `.mcpb` with | Nothing is registered for that file type. Install it from inside Claude Desktop instead — see step 1. |
 | "The CLO bridge is not running" | CLO is closed, or the plug-in has not been launched. Open CLO, then ask Claude to set up the bridge again. |
 | "CLO did not answer in 30s" | Something is waiting for a click inside CLO. Switch to CLO, close any dialog box, and try again. |
 | "This CLO build cannot do what that needs" | Your CLO is too old for pattern editing. Claude will tell you which version added what. CLO 2026.2 or newer is what you want. |
