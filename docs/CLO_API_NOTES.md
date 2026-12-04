@@ -607,3 +607,33 @@ set-in sleeves (ten seams), straight trousers and baggy low-rise jeans in
 denim. A trouser crotch seam shorter than the body's own rise between the
 two waist points leaves a woven cutting into the body; 40 mm of crotch ease
 is the default now.
+
+## One edge sewn to several, and a piece sewn onto another (verified)
+
+- **`AddSeamlinePairGroupPartial(a, lineA, startA, endA, dirA, b, lineB,
+  startB, endB, dirB) -> int`** sews part of a line. It returns **0 on
+  success** and a negative code on failure, so it must be compared with 0,
+  not tested for truth. A waistband's bottom edge was sewn to four panel
+  waists in turn with spans 0-0.25, 0.25-0.5 and so on, each against the
+  whole of the panel's waist, directions `True, False` as everywhere else.
+- **Where the band starts decides everything.** Read left to right from
+  outside, a strip that begins at centre front passes the wearer's left
+  front, left back, right back, right front. It therefore has to be placed
+  centred on the BACK (`around = 0`). Placed centred on the front its ends
+  were at the back while they were sewn to the front, and the whole pair of
+  trousers twisted round the body.
+- **A patch pocket**: `CreateInternalShapeWithPoints(host, rectangle, True)`
+  returns the shape's index; `AddSeamlinePairGroup(pocket, line, host,
+  shapeIndex, line, True, True)` (the seven-argument overload) sews an
+  outline line to an internal line. Pocket and rectangle are both drawn
+  anticlockwise and lie the same way up, so these seams run the SAME
+  direction on both sides, unlike seams between two edges. The pocket goes
+  on the host's body part, Flat, further out, with `SetPatternLayer(i, 1)`.
+  All calls succeeded and the drape was stable; the pockets have only been
+  seen from a full-body back view, not up close.
+
+Verified together as jeans drafted from "baggy lowrise with slight barrel S
+twist": four panels, waistband, two back pockets, denim, top at about
+1000 mm on Mia. Known flaws in that drape: the hem runs below the floor
+(CLO does not stop cloth at the ground) and the waistband folds over at one
+end.

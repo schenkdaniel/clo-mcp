@@ -610,7 +610,7 @@ def test_his_first_request_reads_the_way_he_meant_it():
     opts, unknown = resolve_style(
         "trousers", "baggy lowrise with slight barrel S twist")
     assert unknown == []
-    assert opts["leg"] == "barrel" and opts["ease_mm"] == 140
+    assert opts["leg"] == "slight barrel" and opts["ease_mm"] == 140
     assert opts["drop_mm"] == 100 and opts["twist_mm"] == 20
     # On its own, baggy still means a baggy leg.
     assert resolve_style("trousers", "baggy")[0]["leg"] == "baggy"

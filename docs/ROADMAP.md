@@ -212,9 +212,27 @@ Known faults, in the order they should be fixed:
 9. ~~**The crotch seam of the from-scratch brief spikes after draping.**~~
    Explained: the seam sits at the front of the body on so short a front.
    A gusset piece would move it.
-10. **Recipes are bases, not finished garments.** No waistbands, facings,
-    hems, collars, cuffs, plackets, darts or pockets. Dresses and tops have
+10. **Recipes are bases, not finished garments.** Trousers and shorts have
+    a waistband, and jeans have back patch pockets; nothing has facings,
+    hems, collars, cuffs, plackets, darts, front pockets, a fly or
+    topstitching. Dresses and tops have
     no bust shaping, so a woven one will not fit closely.
 11. ~~**Restoring a checkpoint is not verified.**~~ A checkpoint now saves
     a note of each piece's point count and size, and a restore reads the
     scene back and compares.
+12. ~~**Library items with the same name cannot be told apart.**~~ The
+    folder is now part of the match ("women trousers").
+13. ~~**The one-shot garment tool has no ramp.**~~ `width_start_y` and
+    `width_full_y` fade the width change in.
+14. **Still open, with why.** Internal lines cannot be moved or deleted
+    through the API, so darts and marks on library blocks still do not
+    follow an edit; drafting the garment from scratch avoids them
+    altogether. Removing darts by redrawing a library panel needs the
+    panel's existing seams, which the API will not report. Re-truing a seam
+    after an edit is not built. Skirts have no waistband because sewing a
+    band to half of a panel's waist needs a partial span on the reversed
+    side, which is untested.
+15. **The new tools have not been run as tools inside CLO.** Every step
+    was verified live through the same API calls, and the tools pass
+    against a fake modelled on what was seen, but `clo_draft_garment` itself
+    first runs when the server is restarted on the new code.

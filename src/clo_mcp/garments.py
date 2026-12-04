@@ -560,7 +560,8 @@ VOCABULARY: dict[str, dict[str, dict[str, Any]]] = {
         "skinny": {"leg": "skinny"}, "slim": {"leg": "slim"},
         "straight": {"leg": "straight"}, "wide": {"leg": "wide"},
         "wide leg": {"leg": "wide"}, "baggy": {"ease_mm": 140, "leg?": "baggy"},
-        "barrel": {"leg": "barrel"}, "flared": {"leg": "flared"},
+        "barrel": {"leg": "barrel"}, "slight barrel": {"leg": "slight barrel"},
+        "flared": {"leg": "flared"},
         "bootcut": {"leg": "flared"},
         "back pockets": {"back_pockets": True}, "pockets": {"back_pockets": True},
         "no pockets": {"back_pockets": False},
@@ -973,7 +974,8 @@ def dress(body: Body, options: dict[str, Any]) -> Garment:
 _LEGS = {  # (knee ease, hem ease) over the body's knee and ankle, full girth
     "skinny": (10.0, 20.0), "slim": (70.0, 150.0), "straight": (150.0, 290.0),
     "wide": (260.0, 460.0), "baggy": (340.0, 480.0),
-    "barrel": (360.0, 220.0), "flared": (60.0, 330.0),
+    "barrel": (360.0, 220.0), "slight barrel": (280.0, 230.0),
+    "flared": (60.0, 330.0),
 }
 
 

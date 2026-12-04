@@ -393,6 +393,23 @@ Contains no CLO code and no part of the CLO SDK. Not affiliated with or
 endorsed by CLO Virtual Fashion Inc., who own the CLO name. You need your own
 CLO licence to use this.
 
+## Making a garment from nothing
+
+`clo_draft_garment` drafts a whole garment from the loaded avatar's
+measurements, creates the pieces, sews them, puts them on the body, drapes
+them and reports whether the result stayed on. It knows a brief, skirt, top,
+dress, shorts and trousers, under everyday names (thong, miniskirt, tee,
+slip dress, jeans, leggings), and takes a designer's words as `style`:
+
+    clo_draft_garment("jeans", style="baggy lowrise with slight barrel S twist")
+    clo_redraft(style="mid rise")            # change one thing, keep the rest
+    clo_redraft(options={"twist_mm": 30})    # or by number
+    clo_undo()
+
+`clo_vocabulary` lists what each word sets. `clo_build_garment` takes a
+garment described piece by piece, for anything the recipes do not cover,
+and runs the same checks. `clo_history` shows what has been done.
+
 ## Developing against a clone
 
 Running from a clone instead of an installed `.mcpb` means a `git pull` and
