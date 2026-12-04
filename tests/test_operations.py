@@ -20,6 +20,7 @@ from fixtures import LEG_POINTS, _SPANS, OUTSEAM, HEM, INSEAM, WAIST
 from clo_mcp.client import BridgeClient, BridgeError
 from clo_mcp.geometry import Pt, polyline_length
 from clo_mcp.operations import DEFAULT_SIMULATE_STEPS, SIMULATE_CHUNK_STEPS, Session
+from clo_mcp.topology import PointMove
 
 V11_SURFACE = {
     "pattern_api": [
@@ -1503,3 +1504,53 @@ def test_the_shape_is_right_even_though_the_origin_moved(tmp_path, monkeypatch):
     assert abs((width_after - width_before) - 160.0) < 2.0, (
         "the panel should be 160mm wider regardless of where its origin is")
     assert min(p[0] for p in after) == 0.0, "CLO always reports min_x of zero"
+
+
+def test_moves_are_ordered_so_a_point_never_crosses_a_stationary_neighbour():
+    """CLO refuses a move that would make the outline cross itself, and
+    says nothing when it does -- the point stays put and only a read-back
+    notices. Measured on 2026.2.180: point 13 of the trouser front would
+    not move while 12, 14 and 15 all did, because index order walked it
+    into a neighbour that had not moved yet."""
+    from clo_mcp.operations import order_moves_by_travel
+
+    # Four points in a row, all shifting right by 50mm. In index order the
+    # first would land on top of the second.
+    moves = [PointMove(0, i, Pt(x, 0.0), Pt(x + 50.0, 0.0))
+             for i, x in enumerate((0.0, 40.0, 80.0, 120.0))]
+
+    ordered = order_moves_by_travel(moves)
+
+    assert [m.point_index for m in ordered] == [3, 2, 1, 0], (
+        "rightward moves must run rightmost-first")
+
+
+def test_leftward_moves_run_the_other_way():
+    from clo_mcp.operations import order_moves_by_travel
+
+    moves = [PointMove(0, i, Pt(x, 0.0), Pt(x - 50.0, 0.0))
+             for i, x in enumerate((0.0, 40.0, 80.0, 120.0))]
+
+    ordered = order_moves_by_travel(moves)
+
+    assert [m.point_index for m in ordered] == [0, 1, 2, 3]
+
+
+def test_a_widening_moves_both_sides_outward_without_collision():
+    """The real case: a panel let out moves its left edge left and its
+    right edge right, and neither group may walk through the other."""
+    from clo_mcp.operations import order_moves_by_travel
+
+    moves = [
+        PointMove(0, 0, Pt(0.0, 0.0), Pt(-30.0, 0.0)),     # left edge, left
+        PointMove(0, 1, Pt(100.0, 0.0), Pt(130.0, 0.0)),   # right edge, right
+        PointMove(0, 2, Pt(60.0, 0.0), Pt(90.0, 0.0)),     # right-ish, right
+        PointMove(0, 3, Pt(40.0, 0.0), Pt(10.0, 0.0)),     # left-ish, left
+    ]
+
+    ordered = order_moves_by_travel(moves)
+    rightward = [m.before.x for m in ordered if m.after.x >= m.before.x]
+    leftward = [m.before.x for m in ordered if m.after.x < m.before.x]
+
+    assert rightward == sorted(rightward, reverse=True)
+    assert leftward == sorted(leftward)

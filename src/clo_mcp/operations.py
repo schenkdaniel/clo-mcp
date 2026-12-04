@@ -36,7 +36,7 @@ from .planner import (
     Ramp, describe_piece_extent, plan_circumference_change, plan_width_change,
 )
 from .topology import (
-    EditPlan, blocking, check_plan, infer_seam_pairs, plan_from_dict,
+    EditPlan, PointMove, blocking, check_plan, infer_seam_pairs, plan_from_dict,
     plan_to_dict, verify_applied, violations_to_list,
 )
 
@@ -202,7 +202,31 @@ def _picker_hint() -> str:
     return "In the file picker, paste this path and open it: {path}"
 
 
+
+def order_moves_by_travel(moves: Sequence[PointMove]) -> list[PointMove]:
+    """Order point moves so none crosses a neighbour that has not moved.
+
+    CLO refuses a move that would make the outline cross itself, and says
+    nothing when it refuses -- the point simply stays where it was, and
+    only a read-back notices. Applying a widening in point-index order
+    walks each point into a neighbour still sitting at its original place,
+    so the move is dropped. Measured on CLO 2026.2.180: point 13 of the
+    trouser front would not move while 12, 14 and 15 all did.
+
+    Sorting by direction of travel removes the problem. Points heading
+    right go rightmost-first, into space already vacated; points heading
+    left go leftmost-first. Nothing has to pass through anything.
+    """
+    def key(m: PointMove) -> tuple[int, float]:
+        going_right = m.after.x >= m.before.x
+        return (0 if going_right else 1,
+                -m.before.x if going_right else m.before.x)
+
+    return sorted(moves, key=key)
+
 @dataclass
+
+
 class Session:
     client: BridgeClient = field(default_factory=BridgeClient)
     _caps: Capabilities | None = None
@@ -1262,9 +1286,11 @@ class Session:
             shift[piece_index] = (min(pt.x for pt in predicted),
                                   min(pt.y for pt in predicted))
 
+        ordered = order_moves_by_travel(plan.moves)
+
         moves = []
         unknown_frame = []
-        for m in plan.moves:
+        for m in ordered:
             try:
                 piece = before.by_index(m.piece_index)
             except (KeyError, ValueError, IndexError):

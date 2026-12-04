@@ -292,3 +292,25 @@ only treat the residual as error.
 A read path and its write path are different code and need separate
 evidence. Fixing one and assuming the other is the same mistake as trusting
 a fake: both let a confident wrong answer through.
+
+## CLO silently refuses a move that would cross the outline
+
+`MovePatternPoint` does nothing, and reports nothing, when the move would
+make the piece's outline cross itself. The point stays exactly where it
+was. There is no return value and no exception, so the only way to find
+out is to read the geometry back.
+
+Applying a plan in point-index order triggers this constantly. A widening
+moves every point outward, so point *n* is asked to travel into the space
+still occupied by point *n+1*. Measured on 2026.2.180: point 13 of the
+trouser front would not move at all, while 12, 14 and 15 all obeyed the
+same instruction.
+
+Sorting by direction of travel removes it. Rightward moves go
+rightmost-first, into space already vacated; leftward moves go
+leftmost-first. Nothing has to pass through anything.
+
+This is the third distinct way CLO can accept an edit and not perform it,
+after `ExportZPrjW`'s arity and the mirrored write frame. Read the
+geometry back after every edit; a setter that returns cleanly has told you
+nothing.
