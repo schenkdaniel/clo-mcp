@@ -536,3 +536,74 @@ to the floor and one was refused, and each failure was informative:
   on the body but the side straps flipped over where they met the panel,
   and more simulation did not settle them. Going lower cleanly needs the
   straps as separate pieces or elastic.
+
+## Placing a piece anywhere on the body (verified 4 December)
+
+`SetArrangement(piece, pointIndex)` chooses a body part: every arrangement
+point belongs to a cylinder round the torso, a leg, an arm, the neck or the
+head. `SetArrangementPosition(piece, x, y, offset)` then moves the piece on
+that cylinder. All three arguments are ints.
+
+- **y** is the height along the part, 0 to 100. On FV2.1 Mia's torso
+  cylinder a piece's centre sat 952 mm above the floor at y=0 (the crotch)
+  and 1532 mm at y=100, linear between. Legs ran 154 to 1003 mm and the
+  upper arm 1141 to 1549 mm. These are world heights, which include the
+  avatar's heels (113 mm on Mia: `GetAvatarBoundingBox(0).max.y` minus
+  `HEIGHT_Total`).
+- **x** is the position round the part. On the torso 50 is centre front and
+  0 or 100 centre back. Leg points default to 75 (front) and 25 (back).
+- **offset** is the distance from the body: 0 touches it, 50 is the default,
+  100 stands well clear.
+
+The builder does not trust those numbers on another avatar. It puts a
+throwaway 100 mm square on each part at y=0 and y=100, reads
+`GetGarmentBoundingBox()`, and converts "top edge at this height" to a
+percentage from that. Other pieces are hidden with `SetPatternHide3D` while
+it measures, since the box covers everything shown.
+
+`SetArrangementShapeStyle(piece, "Flat" | "Curved")` matters for panels
+wider than the part they sit on. Trouser fronts placed Curved on the leg
+cylinders started with their centre edges inside the body, and the centre
+front seam never closed however long the drape ran. Placed Flat with
+offset 100 it closed at once.
+
+`GetGarmentBoundingBox()` and `GetAvatarBoundingBox(i)` return an object with
+`min`, `max`, `center`, `size` (each with x, y, z in mm, y up) and `valid`.
+The bridge cannot serialise it, so it is read through an exec snippet. It is
+what tells a worn garment from one lying on the floor.
+
+## Sewing direction, settled
+
+Wind every piece anticlockwise as seen from outside the garment and every
+seam is `AddSeamlinePairGroup(a, lineA, b, lineB, True, False)`. Two pieces
+wound the same way always run in opposite directions along a shared seam.
+This held for side seams, shoulders, a crotch seam, centre front and back
+seams between mirrored panels, inseams, set-in sleeve caps and a sleeve's
+own underarm seam. Sewing the brief's crotch `True, True` to test it turned
+the cloth inside out at the seam.
+
+The "spike" at the crotch of the low brief is not a sewing fault. The front
+is so short that the crotch seam sits at the front of the body instead of
+under it, and what shows below the front is the back panel continuing.
+
+## Fabric and elastic
+
+- `set_fabric("jersey")` first matched `Knit_ITY_MatteJersey`, a far
+  stretchier cloth than `Knit_Jersey`, and the same low brief rode up to the
+  high hip and went sheer. Matching now prefers the shortest name, and
+  everyday words map to the bundled fabrics (cotton to poplin, silk to
+  satin, and so on): there is no fabric called cotton.
+- `SetPatternPieceElastic(piece, line, True)` with
+  `SetPatternPieceElasticStrengthRatio(piece, line, 92)` works: on a band
+  already cut to 83% of the body it pulled the band another 22 mm up, so
+  the brief leaves it off and skirts and trousers use it to grip the waist.
+
+## Garments verified from scratch on CLO 2026.2.180
+
+Each was created, sewn, placed and draped through the same calls the
+builder makes, and stayed on the avatar: a very-low thong (top settled at
+924 mm, matching the hand-made one), an A-line mini skirt, a tee with
+set-in sleeves (ten seams), straight trousers and baggy low-rise jeans in
+denim. A trouser crotch seam shorter than the body's own rise between the
+two waist points leaves a woven cutting into the body; 40 mm of crotch ease
+is the default now.

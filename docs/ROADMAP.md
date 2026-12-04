@@ -195,14 +195,26 @@ Known faults, in the order they should be fixed:
 6. **Restoring a checkpoint is not verified.** One restored state turned
    out to hold damaged panels; a restore should read back and say what it
    brought.
-7. **Nothing drafts and sews a garment from scratch as a tool.** Creating
-   pieces, sewing them, placing them and checking the drape were all done
-   through `clo_run_python`. A draft tool has to check that every piece
-   was actually created, read the placement back, and say so when the
-   drape ends on the floor (the garment's height against the avatar's
-   crotch height is enough to tell).
-8. **No elastic, binding or separate straps.** Edges are raw cut cloth,
-   which is what stopped the low-rise brief at an 85mm front.
-9. **The crotch seam of the from-scratch brief spikes after draping.**
-   Unexplained; seam direction is the first thing to test.
-
+7. ~~**Nothing drafts and sews a garment from scratch as a tool.**~~
+   Built. `clo_draft_garment` drafts a brief, skirt, top, dress, shorts or
+   trousers from the avatar's own measurements, creates the pieces, sews
+   them, places them by height, drapes them and reports whether the result
+   stayed on the body. `clo_build_garment` does the same for a garment
+   described piece by piece, so anything can be drafted with the checks in
+   place. `clo_redraft` changes the last garment by word or number,
+   `clo_vocabulary` says what each word means, `clo_history` and `clo_undo`
+   keep track. Verified live through the same calls: thong, mini skirt,
+   tee with set-in sleeves, straight trousers, baggy low-rise jeans. The
+   tools themselves have only been run against the fake so far.
+8. **Elastic works; binding and separate straps do not exist yet.** Skirt
+   and trouser waists are elasticated. A brief lower than an 85 mm front
+   still needs its straps as separate pieces.
+9. ~~**The crotch seam of the from-scratch brief spikes after draping.**~~
+   Explained: the seam sits at the front of the body on so short a front.
+   A gusset piece would move it.
+10. **Recipes are bases, not finished garments.** No waistbands, facings,
+    hems, collars, cuffs, plackets, darts or pockets. Dresses and tops have
+    no bust shaping, so a woven one will not fit closely.
+11. ~~**Restoring a checkpoint is not verified.**~~ A checkpoint now saves
+    a note of each piece's point count and size, and a restore reads the
+    scene back and compares.

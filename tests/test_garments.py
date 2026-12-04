@@ -217,6 +217,7 @@ EVERYTHING = [
     ("dress", "knee long sleeve"), ("shorts", None), ("shorts", "micro low rise"),
     ("trousers", "wide leg low rise"), ("jeans", "baggy"), ("leggings", None),
     ("trousers", "barrel cropped high waisted"),
+    ("jeans", "baggy low rise barrel slight s twist"),
 ]
 
 
@@ -521,3 +522,18 @@ def test_restore_without_a_record_lists_instead_of_vouching(make):
     s.draft_garment("skirt")
     out = s.restore("C:/somewhere/else.zprj")
     assert out["check"]["verified"] is None and len(out["check"]["contents"]) == 2
+
+
+def test_a_twist_turns_the_hem_and_leaves_the_seat_alone():
+    plain, _ = draft("jeans", Body(), style="barrel")
+    turned, _ = draft("jeans", Body(), style="barrel s twist")
+    assert turned.options["twist_mm"] == 20
+    assert turned.validate() == []
+    a, b = plain.piece("front_l"), turned.piece("front_l")
+    # Same width, same waist and crotch; only the leg below has turned.
+    assert b.edge_length("hem") == pytest.approx(a.edge_length("hem"))
+    assert b.edge_length("waist") == pytest.approx(a.edge_length("waist"))
+    assert b.edge_length("centre") == pytest.approx(a.edge_length("centre"))
+    assert b.edges[0].start[0] == pytest.approx(a.edges[0].start[0] - 20)
+    back_a, back_b = plain.piece("back_r"), turned.piece("back_r")
+    assert back_b.edges[0].start[0] == pytest.approx(back_a.edges[0].start[0] + 20)

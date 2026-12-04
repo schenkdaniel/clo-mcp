@@ -523,6 +523,9 @@ VOCABULARY: dict[str, dict[str, dict[str, Any]]] = {
         "wide leg": {"leg": "wide"}, "baggy": {"leg": "baggy"},
         "barrel": {"leg": "barrel"}, "flared": {"leg": "flared"},
         "bootcut": {"leg": "flared"},
+        "slight twist": {"twist_mm": 12}, "s twist": {"twist_mm": 20},
+        "twisted": {"twist_mm": 25}, "twist": {"twist_mm": 20},
+        "twisted seam": {"twist_mm": 25},
     },
 }
 # Lower-body words shared by shorts and trousers.
@@ -591,7 +594,7 @@ def resolve_style(kind: str, style: str | list[str] | None) -> tuple[dict[str, A
         if token in text:
             options.update(words[phrase])
             text = text.replace(token, " ")
-    filler = {"and", "with", "a", "the", "very", "slightly", "bit", "of", "style",
+    filler = {"and", "with", "a", "the", "very", "slightly", "slight", "bit", "of", "style", "seam",
               "rise", "waisted", "cut", "length", "fit", "leg", "neck", "sleeve"}
     unknown = [w for w in text.split() if w not in filler]
     return options, unknown
@@ -950,7 +953,10 @@ def _legs(body: Body, o: dict[str, Any], hem_h: float, kind: str) -> Garment:
         t = inseam / max(knee_len, 1.0)
         hem_w = thigh_w - (thigh_w - (body.knee + leg[0] + ease * 0.5) / 2.0) * t * 0.8
 
-    def panel(name: str, ext: float, around: int | None, cylinder: str, flip: bool) -> Piece:
+    twist = float(o.get("twist_mm", 0.0))
+
+    def panel(name: str, ext: float, around: int | None, cylinder: str, flip: bool,
+              turn: float = 0.0) -> Piece:
         """One leg panel, outseam on the right. ``flip`` mirrors it."""
         y_cr = inseam                                  # crotch line
         y_knee = inseam - knee_len
@@ -958,12 +964,16 @@ def _legs(body: Body, o: dict[str, Any], hem_h: float, kind: str) -> Garment:
         x_centre = 0.0
         fork = (x_centre - ext, y_cr)                  # crotch point
         mid = (x_side + fork[0]) / 2.0                 # leg centre line
-        hem_l, hem_r = (mid - hem_w / 2.0, 0.0), (mid + hem_w / 2.0, 0.0)
+        # A twisted leg: the hem is turned on the leg so the outseam swings
+        # to the front and the inseam to the back as they go down. The front
+        # panel's hem slides towards its inseam and the back panel's towards
+        # its outseam, half as far at the knee.
+        hem_l, hem_r = (mid - hem_w / 2.0 + turn, 0.0), (mid + hem_w / 2.0 + turn, 0.0)
         out_curve: list[XY] = []
         in_curve: list[XY] = []
         if knee_w is not None and y_knee > 40.0:
-            out_curve.append((mid + knee_w / 2.0, y_knee))
-            in_curve.append((mid - knee_w / 2.0, y_knee))
+            out_curve.append((mid + knee_w / 2.0 + turn / 2.0, y_knee))
+            in_curve.append((mid - knee_w / 2.0 + turn / 2.0, y_knee))
         y_hip = length - (top_h - body.low_hip_h)
         out_curve.append((x_side, max(y_hip, y_cr + 10.0)))
         waist_l = (x_centre, length)
@@ -996,10 +1006,10 @@ def _legs(body: Body, o: dict[str, Any], hem_h: float, kind: str) -> Garment:
     back_ext = body.low_hip / 11.0
     # Seen from outside: on the front, the wearer's left leg is on the right.
     pieces = [
-        panel("front_l", front_ext, None, "Leg_Front_L", False),
-        panel("front_r", front_ext, None, "Leg_Front_R", True),
-        panel("back_r", back_ext, None, "Leg_Back_R", False),
-        panel("back_l", back_ext, None, "Leg_Back_L", True),
+        panel("front_l", front_ext, None, "Leg_Front_L", False, -twist),
+        panel("front_r", front_ext, None, "Leg_Front_R", True, -twist),
+        panel("back_r", back_ext, None, "Leg_Back_R", False, twist),
+        panel("back_l", back_ext, None, "Leg_Back_L", True, twist),
     ]
     seams = [
         Seam(("front_l", "centre"), ("front_r", "centre")),

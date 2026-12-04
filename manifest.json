@@ -72,6 +72,30 @@
       "description": "Several fit changes at once, as one checked plan. Changes nothing yet"
     },
     {
+      "name": "clo_draft_garment",
+      "description": "Make a whole garment from nothing: draft, create, sew, place and drape"
+    },
+    {
+      "name": "clo_redraft",
+      "description": "Change the garment last drafted and rebuild it"
+    },
+    {
+      "name": "clo_build_garment",
+      "description": "Build a garment no recipe covers, described piece by piece"
+    },
+    {
+      "name": "clo_vocabulary",
+      "description": "What the style words mean"
+    },
+    {
+      "name": "clo_history",
+      "description": "What has been drafted and edited so far"
+    },
+    {
+      "name": "clo_undo",
+      "description": "Go back to just before the most recent draft or edit"
+    },
+    {
       "name": "clo_draft_block",
       "description": "Draft a pattern block from measurements and check it"
     },
