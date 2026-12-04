@@ -217,7 +217,7 @@ sew. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `clo_apply_plan` | commit a plan, then prove it landed |
 | `clo_checkpoint` / `clo_restore` | restore points, since the API has no undo |
 | `clo_simulate` | run the cloth sim |
-| `clo_look` | snapshot the 3D and 2D windows |
+| `clo_look` | snapshot the 3D and 2D windows, pictures returned inline |
 | `clo_api_search` | search the functions your build actually has |
 | `clo_run_python` | escape hatch, modules pre-imported |
 
@@ -262,7 +262,13 @@ Settings -> Developer -> Edit Config. Find your interpreter with
 }
 ```
 
-Prefer this form over the `clo-mcp.exe` entry point: it has no dependency on
+A note on long calls: a simulation or a render can take minutes, and some
+clients time a tool call out sooner than the server does. If a
+`clo_simulate` appears to fail while CLO is visibly still working, that is a
+client timeout rather than a failure -- the result will be there once CLO
+settles.
+
+Prefer the `python -m` form over the `clo-mcp.exe` entry point: it has no dependency on
 PATH, which is where Windows setups usually come unstuck. Check it starts
 before wiring it in with `python -m clo_mcp.server` — it should sit there
 silently, which is correct for an stdio server. `ModuleNotFoundError: mcp`

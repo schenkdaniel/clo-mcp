@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 
 from .client import BridgeError
 from .operations import Session
@@ -248,11 +248,43 @@ def clo_simulate(steps: int | None = None) -> Any:
 
 @mcp.tool()
 def clo_look(views: list[str] | None = None) -> Any:
-    """Snapshot CLO's 3D and 2D windows and return the image paths.
+    """Snapshot CLO's 3D and 2D windows and return the pictures.
 
     Use this to see the result of an edit. Pass ["3d"] or ["2d"] for one view.
+
+    The images come back in the reply itself rather than as file paths, so
+    this works in a client with no filesystem tool of its own -- Claude
+    Desktop, for one.
     """
-    return _guard(session.look, tuple(views) if views else ("3d", "2d"))
+    result = _guard(session.look, tuple(views) if views else ("3d", "2d"))
+    if not isinstance(result, dict):
+        return result
+    return _with_images(result)
+
+
+def _with_images(result: dict[str, Any]) -> Any:
+    """Attach the actual pictures to a look result.
+
+    Paths are kept in the text part so they can be passed to other tools, but
+    the pixels travel inline: a client that cannot read local files would
+    otherwise get a path it can do nothing with.
+    """
+    images = result.get("images") or []
+    blocks: list[Any] = []
+    attached = 0
+    for entry in images:
+        path = entry.get("path")
+        if not path or not entry.get("exists"):
+            continue
+        try:
+            blocks.append(Image(path=path))
+            attached += 1
+        except (OSError, ValueError) as exc:
+            entry["inline_error"] = str(exc)
+    result["inlined"] = attached
+    if not blocks:
+        return result
+    return [result, *blocks]
 
 
 @mcp.tool()
