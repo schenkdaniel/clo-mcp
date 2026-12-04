@@ -9,7 +9,10 @@ description = "MCP server for CLO 3D: describe a fit problem, get a checked patt
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = ["mcp>=1.2,<2"]
+# The SDK renamed its server class between 1.x (mcp.server.fastmcp.FastMCP)
+# and 2.x (mcp.server.mcpserver.MCPServer); clo_mcp._sdk finds either, so
+# both are allowed rather than pinning users to an old SDK.
+dependencies = ["mcp>=1.2,<3"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]

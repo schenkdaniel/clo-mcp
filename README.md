@@ -306,7 +306,14 @@ pip install -e '.[dev]'
 pytest
 ```
 
-100 tests, none of which need CLO. The geometry, invariants and planner are
+219 tests. None need CLO; ten of them need the MCP SDK and skip without it.
+
+The SDK renamed its server class between versions -- 1.x has
+`mcp.server.fastmcp.FastMCP`, 2.x has `mcp.server.mcpserver.MCPServer` --
+so `clo_mcp/_sdk.py` finds either, and both are allowed in the dependency
+range rather than pinning anyone to an old SDK. `tests/test_server.py`
+imports the entry point and checks every tool's schema builds, which is the
+test that catches this class of breakage. The geometry, invariants and planner are
 pure functions, and the bridge and full tool stack are tested against fakes —
 including a fake that reports success while silently ignoring every edit,
 which is the failure mode that matters most.

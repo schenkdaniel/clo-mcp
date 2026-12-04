@@ -18,31 +18,97 @@
   "support": "https://github.com/schenkdaniel/clo-mcp/issues",
   "icon": "icon.png",
   "license": "MIT",
-  "keywords": ["clo3d", "fashion", "pattern-making", "garment", "3d"],
+  "keywords": [
+    "clo3d",
+    "fashion",
+    "pattern-making",
+    "garment",
+    "3d"
+  ],
   "server": {
     "type": "uv",
     "entry_point": "entry.py",
     "mcp_config": {
       "command": "uv",
-      "args": ["run", "--directory", "${__dirname}", "entry.py"]
+      "args": [
+        "run",
+        "--directory",
+        "${__dirname}",
+        "entry.py"
+      ]
     }
   },
   "tools": [
-    {"name": "clo_status", "description": "Check the CLO connection and what this CLO build supports"},
-    {"name": "clo_bridge_setup", "description": "Put the CLO plug-in somewhere easy and explain how to register it"},
-    {"name": "clo_scene", "description": "List the pattern pieces in the open project"},
-    {"name": "clo_measure", "description": "Measure a piece's widths and seam lengths"},
-    {"name": "clo_plan_fit_change", "description": "Propose a fit change and check it without altering anything"},
-    {"name": "clo_apply_plan", "description": "Apply a checked plan and confirm it landed"},
-    {"name": "clo_checkpoint", "description": "Save a restore point"},
-    {"name": "clo_restore", "description": "Reopen a restore point"},
-    {"name": "clo_simulate", "description": "Run the cloth simulation"},
-    {"name": "clo_look", "description": "Snapshot the 3D and 2D windows"},
-    {"name": "clo_api_search", "description": "Search the CLO API functions this build has"},
-    {"name": "clo_run_python", "description": "Run Python inside CLO (advanced escape hatch)"}
+    {
+      "name": "clo_status",
+      "description": "Check the CLO bridge and report what this CLO build can and cannot do"
+    },
+    {
+      "name": "clo_bridge_setup",
+      "description": "Set up the CLO side of the connection"
+    },
+    {
+      "name": "clo_library",
+      "description": "List the garments, blocks and avatars this CLO install ships with"
+    },
+    {
+      "name": "clo_open_library_item",
+      "description": "Open one of CLO's bundled garments, blocks or avatars by name"
+    },
+    {
+      "name": "clo_scene",
+      "description": "List the pattern pieces in the open project"
+    },
+    {
+      "name": "clo_measure",
+      "description": "Measure one piece: its width at a series of heights, and every seam length"
+    },
+    {
+      "name": "clo_plan_fit_change",
+      "description": "Propose a width change and check it. Changes nothing in CLO"
+    },
+    {
+      "name": "clo_plan_garment_change",
+      "description": "Several fit changes at once, as one checked plan. Changes nothing yet"
+    },
+    {
+      "name": "clo_draft_block",
+      "description": "Draft a pattern block from measurements and check it"
+    },
+    {
+      "name": "clo_apply_plan",
+      "description": "Commit a plan from clo_plan_fit_change, then verify it actually landed"
+    },
+    {
+      "name": "clo_checkpoint",
+      "description": "Save a restore point of the current project"
+    },
+    {
+      "name": "clo_restore",
+      "description": "Reopen a checkpoint, replacing whatever is currently open"
+    },
+    {
+      "name": "clo_simulate",
+      "description": "Run the cloth simulation so the garment drapes on the avatar"
+    },
+    {
+      "name": "clo_look",
+      "description": "Snapshot CLO's 3D and 2D windows and return the pictures"
+    },
+    {
+      "name": "clo_api_search",
+      "description": "Search the CLO API functions this build actually has"
+    },
+    {
+      "name": "clo_run_python",
+      "description": "Run Python inside CLO with the API modules already imported"
+    }
   ],
   "compatibility": {
-    "platforms": ["darwin", "win32"],
+    "platforms": [
+      "darwin",
+      "win32"
+    ],
     "runtimes": {
       "python": ">=3.10"
     }

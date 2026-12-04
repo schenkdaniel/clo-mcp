@@ -10,12 +10,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP, Image
-
+from ._sdk import Image, build_server
 from .client import BridgeError
 from .operations import Session
 
-mcp = FastMCP("clo-mcp")
+mcp = build_server("clo-mcp")
 session = Session()
 
 
@@ -236,13 +235,28 @@ def clo_checkpoint(label: str = "") -> Any:
 
 @mcp.tool()
 def clo_restore(path: str) -> Any:
-    """Reopen a checkpoint, replacing the current scene."""
+    """Reopen a checkpoint, replacing whatever is currently open.
+
+    Use the path clo_checkpoint returned, or the one named in a failed
+    clo_apply_plan. This discards unsaved changes in the open project, so say
+    what it will do before calling it.
+    """
     return _guard(session.restore, path)
 
 
 @mcp.tool()
 def clo_simulate(steps: int | None = None) -> Any:
-    """Run the cloth simulation."""
+    """Run the cloth simulation so the garment drapes on the avatar.
+
+    Worth doing after any edit that changes shape, and before clo_look --
+    otherwise the snapshot shows the previous drape.
+
+    Two things to know. The simulation is not deterministic between runs, so
+    small differences between two drapes are not evidence that an edit did
+    anything; compare measurements instead. And it can take minutes on a
+    heavy garment, long enough that a client may time the call out while CLO
+    is still working perfectly well.
+    """
     return _guard(session.simulate, steps)
 
 
@@ -269,10 +283,17 @@ def _with_images(result: dict[str, Any]) -> Any:
     the pixels travel inline: a client that cannot read local files would
     otherwise get a path it can do nothing with.
     """
-    images = result.get("images") or []
+    if Image is None:
+        result["inlined"] = 0
+        result["note"] = (
+            "this MCP SDK has no image helper, so only the file paths are "
+            "returned; a client without a filesystem tool will not be able to "
+            "show them"
+        )
+        return result
     blocks: list[Any] = []
     attached = 0
-    for entry in images:
+    for entry in result.get("images") or []:
         path = entry.get("path")
         if not path or not entry.get("exists"):
             continue
