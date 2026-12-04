@@ -195,3 +195,14 @@ Known faults, in the order they should be fixed:
 6. **Restoring a checkpoint is not verified.** One restored state turned
    out to hold damaged panels; a restore should read back and say what it
    brought.
+7. **Nothing drafts and sews a garment from scratch as a tool.** Creating
+   pieces, sewing them, placing them and checking the drape were all done
+   through `clo_run_python`. A draft tool has to check that every piece
+   was actually created, read the placement back, and say so when the
+   drape ends on the floor (the garment's height against the avatar's
+   crotch height is enough to tell).
+8. **No elastic, binding or separate straps.** Edges are raw cut cloth,
+   which is what stopped the low-rise brief at an 85mm front.
+9. **The crotch seam of the from-scratch brief spikes after draping.**
+   Unexplained; seam direction is the first thing to test.
+

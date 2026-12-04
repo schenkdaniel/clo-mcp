@@ -503,3 +503,36 @@ the distance between them give the body girth at the height a low band
 sits, and the front and total rise give the crotch length.
 
 None of this is wrapped in a tool yet. It was done with `clo_run_python`.
+
+## What three more from-scratch drafts taught (4 December)
+
+The thong was recut three times to lower the rise. Two of the cuts slid
+to the floor and one was refused, and each failure was informative:
+
+- **`CreatePatternWithPoints` returns -1 when it refuses a shape** and
+  creates nothing. A spline point that makes the curve fold across
+  another edge is refused this way. Check the return value before using
+  it as a piece index: the next piece created takes index 0 and every
+  call after that addresses the wrong piece without an error.
+  `AddSeamlinePairGroup` returns `False` for a piece that does not exist.
+- **`SetArrangement` returns `None` whether or not it worked.** Read the
+  result back with `GetArrangementOfPattern(piece)`.
+- **The placement point has to suit the height of the piece.**
+  `Leg_Skirt_Front`/`Leg_Skirt_Back` (95/98) sit at thigh level; a piece
+  under about 150mm tall placed there starts below the hips and drops.
+  `Body_Front_Center_5` (63) and `Body_Back_Center_5` (46) sit at the
+  pelvis and held a brief with an 85mm front.
+  `SetArrangementPosition(piece, x, y, offset)` exists and is untried.
+- **A garment that falls drags the camera with it.** After a drape that
+  ends on the floor the 3D view is framed on the feet;
+  `SetCamViewPoint(2)` puts it back.
+- **A low band is a pattern problem, not a placement problem.** With the
+  front and back both shortened the band sat below the fullest part of
+  the hips and nothing held it. Keeping the back long (235mm) so the band
+  rides above the seat and dips to the front, and cutting the band
+  shorter (740mm against roughly 950mm of body), held with the front at
+  85mm.
+- **The floor for a one-piece front was about 85mm.** At 58mm it stayed
+  on the body but the side straps flipped over where they met the panel,
+  and more simulation did not settle them. Going lower cleanly needs the
+  straps as separate pieces or elastic.
