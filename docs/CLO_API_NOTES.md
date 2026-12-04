@@ -254,17 +254,38 @@ subtle wrongness: a 283mm point lands at 751mm.
 — four plain floats. It does not take a `CloApiPoint`, and there is no
 fifth argument.
 
-### Pieces are linked, but moves are not mirrored across the link
+### Pieces are linked, and moves ARE mirrored across the link
 
 `GetLinkedPatternIndex` reports the mirror twin of each panel: on the
 women's trouser block, 0 <-> 1 and 2 <-> 3, with the waistband unlinked.
-It is tempting to conclude that CLO propagates a point move to the twin.
-It does not — moving one point on piece 0 left piece 1 untouched. Any
-symmetry between panels after an edit comes from this package planning the
-mirrored move itself, not from CLO.
+Moving a point on one panel moves the corresponding point on its twin.
+Measured: a single point pulled 40mm inward on piece 0 changed piece 1's
+width by the same -19.2mm.
 
-Worth knowing before planning: the link exists and may matter for other
-operations, but it is not a double-apply hazard for point moves.
+An earlier version of this note said the opposite, on the strength of a
+test that compared *the same point index* on both panels. Under a mirror
+the corresponding point has a different index, and because CLO
+renormalises each piece to the origin (below) the twin's extents looked
+unchanged at that index. Compare whole-piece extents, not one index.
+
+So a plan must name one panel of a linked pair, never both: CLO applies
+the other itself, and planning both doubles the edit.
+
+### Every piece is renormalised to the origin after an edit
+
+`GetPatternOutlinePoints` always reports `min_x = 0` and `min_y = 0`. Move
+a point somewhere negative and CLO does not keep the negative coordinate:
+it translates the whole piece so the bounding box starts at the origin
+again.
+
+The symptom is a verification failure where every point of a piece is off
+by the same amount -- 43.51mm on one panel, 42.79mm on another, each equal
+to how far the leftmost planned point went below zero. The shape is right;
+the origin moved under it.
+
+Anything that compares a point against an absolute expected position has
+to allow for this. Compare shapes, or subtract the common offset first and
+only treat the residual as error.
 
 ### The rule this repeats
 
