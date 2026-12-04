@@ -55,14 +55,23 @@ import select
 import socket
 import string
 import sys
+import time
 import traceback
 
 PROTOCOL_VERSION = 2
 
+# Every CLO call runs on CLO's GUI thread -- the timer this plug-in uses is
+# dispatched by Qt's own message loop. So the time an op takes IS time the
+# window cannot paint or accept input. Measuring it is the only way to tell
+# "the bridge froze CLO" from "something else froze CLO", a question that
+# otherwise gets answered with guesswork.
+SLOW_OP_MS = 250.0
+RECENT_OPS_KEPT = 20
+
 # Kept in step with manifest.json by a test. The server compares this
 # against the copy it shipped, so a CLO-side script left over from an
 # earlier version is reported plainly instead of failing as "unknown op".
-PLUGIN_VERSION = "0.3.2"
+PLUGIN_VERSION = "0.4.0"
 DEFAULT_PORT = 9877
 PORT_ATTEMPTS = 10
 TICK_MS = 50
@@ -138,6 +147,28 @@ def _jsonable(value, depth=0):
 # --------------------------------------------------------------------------
 # Operations
 # --------------------------------------------------------------------------
+
+_RECENT_OPS = []
+
+
+def _record(op_name, fn_name, ms):
+    _RECENT_OPS.append({"op": op_name, "function": fn_name, "ms": round(ms, 1)})
+    del _RECENT_OPS[:-RECENT_OPS_KEPT]
+
+
+def op_stats(_params):
+    """What this bridge has been doing to CLO's main thread lately."""
+    slow = [r for r in _RECENT_OPS if r["ms"] >= SLOW_OP_MS]
+    return {
+        "recent": list(_RECENT_OPS),
+        "slow_threshold_ms": SLOW_OP_MS,
+        "slow": slow,
+        "worst_ms": max((r["ms"] for r in _RECENT_OPS), default=0.0),
+        "note": "ms is time spent inside CLO on its GUI thread. The window "
+                "cannot paint during it, so anything large here is the "
+                "bridge's fault and anything small here is not.",
+    }
+
 
 def op_ping(_params):
     bridge = _builtins_dict().get(_SENTINEL)
@@ -283,6 +314,51 @@ def _clear_progress_bar():
     return done
 
 
+def op_import_avatar(params):
+    """Load an avatar file.
+
+    Needs its own op because ImportAvatar's second argument is a
+    Marvelous::ImportExportOption, an object that has to be built inside
+    CLO -- it cannot travel over the wire as JSON, so the generic call op
+    cannot express it. Without this, loading an avatar meant dropping to
+    raw exec, which skips every guard in the package.
+    """
+    path = params.get("path")
+    if not path:
+        raise ValueError("path is required")
+    if not os.path.exists(path):
+        raise ValueError("no avatar file at %s" % path)
+    api_types = __import__("ApiTypes")
+    import_api = __import__("import_api")
+    opt = api_types.ImportExportOption()
+    ok = import_api.ImportAvatar(path, opt)
+
+    utility = __import__("utility_api")
+    detail = {"loaded": bool(ok), "path": path}
+    try:
+        box = utility.GetAvatarBoundingBox(0)
+        size = getattr(box, "size", None)
+        detail["valid"] = bool(getattr(box, "valid", False))
+        if size is not None:
+            detail["size_mm"] = [round(getattr(size, a, 0.0), 1)
+                                 for a in ("x", "y", "z")]
+    except Exception as exc:
+        detail["measure_error"] = repr(exc)[:120]
+    # An avatar nobody can see is the same as no avatar, which is how this
+    # was first noticed.
+    for fn_name, args in (("SetShowHideAvatar", (0, True)),
+                          ("AlignAvatarsAndGarmentToCenter", ())):
+        fn = getattr(utility, fn_name, None)
+        if fn is None:
+            continue
+        try:
+            fn(*args)
+            detail[fn_name] = True
+        except Exception:
+            pass
+    return detail
+
+
 def op_unstick(params):
     """Clear anything that makes CLO look frozen, and repaint it.
 
@@ -398,6 +474,8 @@ OPS = {
     "batch": op_batch,
     "move_points": op_move_points,
     "exec": op_exec,
+    "import_avatar": op_import_avatar,
+    "stats": op_stats,
     "unstick": op_unstick,
     "shutdown": op_shutdown,
 }
@@ -737,9 +815,17 @@ class Bridge(object):
                              % (op_name, ", ".join(sorted(OPS))),
                 })
                 return
+            started_op = time.time()
             result = op(request.get("params") or {})
+            held_ms = (time.time() - started_op) * 1000.0
             self.served += 1
-            self._reply(conn, {"id": request_id, "ok": True, "result": result})
+            params = request.get("params") or {}
+            _record(op_name, params.get("function"), held_ms)
+            self._reply(conn, {
+                "id": request_id, "ok": True, "result": result,
+                # Time this call held CLO's GUI thread.
+                "ms": round(held_ms, 1),
+            })
         except Exception as exc:
             # An op that failed part-way may have left a CLO progress bar
             # on screen, which presents as a frozen window. Take it down

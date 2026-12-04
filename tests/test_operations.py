@@ -19,7 +19,7 @@ from fixtures import LEG_POINTS, _SPANS, OUTSEAM, HEM, INSEAM, WAIST
 
 from clo_mcp.client import BridgeClient, BridgeError
 from clo_mcp.geometry import Pt, polyline_length
-from clo_mcp.operations import DEFAULT_SIMULATE_STEPS, Session
+from clo_mcp.operations import DEFAULT_SIMULATE_STEPS, SIMULATE_CHUNK_STEPS, Session
 
 V11_SURFACE = {
     "pattern_api": [
@@ -33,7 +33,8 @@ V11_SURFACE = {
     "import_api": ["ImportFileW"],
     "utility_api": ["Simulate", "GetCLOVersion", "SetZoomView",
                     "CheckZPRJForUnsavedChanges", "DeleteProgressBar",
-                    "Refresh3DWindow", "UpdatePropertyWindow"],
+                    "Refresh3DWindow", "UpdatePropertyWindow",
+                    "GetCLOAssetFolderPath"],
 }
 
 
@@ -55,6 +56,10 @@ class FakeClo(BridgeClient):
         self.names = {0: "Trouser_Front_L", 1: "Trouser_Back_L"}
         self.simulated = 0
         self.last_sim_steps = None
+        self.sim_steps_total = 0
+        self.sim_step_sizes = []
+        self.asset_root = None
+        self.avatar_loaded = None
         self.written = []
         self.zoomed = 0
         self.dirty = False
@@ -65,7 +70,8 @@ class FakeClo(BridgeClient):
         self.repainted = 0
         self.plugin_version = _CURRENT
         self.ops = {"ping", "probe", "call", "batch", "move_points",
-                    "exec", "unstick", "shutdown"}
+                    "exec", "unstick", "stats", "import_avatar",
+                    "shutdown"}
 
     # -- transport --------------------------------------------------------
 
@@ -108,6 +114,13 @@ class FakeClo(BridgeClient):
                 "Run clo_bridge_setup, then in CLO click Plugins -> Plug-in "
                 "-> Claude Bridge again to load the new script." % op
             )
+        if op == "import_avatar":
+            path = params.get("path")
+            if not path or not os.path.exists(path):
+                raise BridgeError("no avatar file at %s" % path)
+            self.avatar_loaded = path
+            return {"loaded": True, "path": path, "valid": True,
+                    "size_mm": [1228.3, 1868.1, 277.4]}
         if op == "unstick":
             cleared = []
             for fn, a in (("DeleteProgressBar", (True,)),
@@ -194,6 +207,8 @@ class FakeClo(BridgeClient):
         if fn in ("Refresh3DWindow", "UpdatePropertyWindow"):
             self.repainted += 1
             return None
+        if fn == "GetCLOAssetFolderPath":
+            return self.asset_root or ""
         if fn == "CheckZPRJForUnsavedChanges":
             return self.dirty
         if fn == "SetZoomView":
@@ -217,6 +232,8 @@ class FakeClo(BridgeClient):
                 )
             self.simulated += 1
             self.last_sim_steps = int(args[0])
+            self.sim_steps_total += int(args[0])
+            self.sim_step_sizes.append(int(args[0]))
             return None
         if fn == "ImportFileW":
             return True
@@ -1103,15 +1120,15 @@ def test_simulate_always_passes_a_step_count():
     out = s.simulate()
 
     assert out["ran"] is True
-    assert clo.simulated == 1
-    assert clo.last_sim_steps == DEFAULT_SIMULATE_STEPS
+    assert out["steps"] == DEFAULT_SIMULATE_STEPS
+    assert clo.sim_steps_total == DEFAULT_SIMULATE_STEPS
 
 
 def test_simulate_honours_an_explicit_step_count():
     clo = FakeClo()
     Session(client=clo).simulate(steps=7)
 
-    assert clo.last_sim_steps == 7
+    assert clo.sim_steps_total == 7
 
 
 def test_a_bare_simulate_call_raises_in_the_fake_too():
@@ -1120,3 +1137,134 @@ def test_a_bare_simulate_call_raises_in_the_fake_too():
     clo = FakeClo()
     with pytest.raises(Exception):
         clo._dispatch("utility_api", "Simulate", [])
+
+
+def test_simulation_is_sliced_so_clo_keeps_painting():
+    """Every CLO call runs on CLO's GUI thread, so one long Simulate is one
+    long freeze. Each bridge round trip is a separate timer tick, so
+    slicing hands the main thread back to Qt between slices."""
+    clo = FakeClo()
+
+    out = Session(client=clo).simulate(steps=40)
+
+    assert out["steps"] == 40
+    assert clo.sim_steps_total == 40
+    assert out["chunks"] > 1, "a 40-step drape must not be one blocking call"
+    assert max(clo.sim_step_sizes) <= SIMULATE_CHUNK_STEPS
+
+
+def test_slicing_still_adds_up_for_an_awkward_count():
+    clo = FakeClo()
+    Session(client=clo).simulate(steps=13)
+
+    assert clo.sim_steps_total == 13
+    assert max(clo.sim_step_sizes) <= SIMULATE_CHUNK_STEPS
+
+
+def test_a_build_whose_simulate_takes_no_argument_still_runs():
+    """Cannot be sliced, so it runs once rather than failing."""
+    clo = FakeClo()
+    real = clo._dispatch
+
+    def only_bare(module, fn, args):
+        if fn == "Simulate" and len(args) != 0:
+            raise RuntimeError("this build takes no argument")
+        if fn == "Simulate":
+            clo.simulated += 1
+            return None
+        return real(module, fn, args)
+
+    clo._dispatch = only_bare
+    out = Session(client=clo).simulate(steps=40)
+
+    assert out["ran"] is True
+    assert clo.simulated == 1
+
+
+# ---------------------------------------------------------------------------
+# Avatars
+#
+# Importing a block brings pattern pieces and no body, so a garment
+# simulates against nothing. That is not obviously a missing avatar when
+# you look at it -- it reads as a drape that went wrong.
+# ---------------------------------------------------------------------------
+
+def _fake_avatar_assets(tmp_path):
+    for group, names in (("Female", ["FV2.1_Mia"]),
+                         ("Male", ["MV2.1_Luka"]),
+                         ("Mannequin", ["FV2.1_Mannequin"])):
+        d = tmp_path / "Avatar" / group
+        d.mkdir(parents=True)
+        for n in names:
+            (d / (n + ".avt")).write_bytes(b"fake avatar")
+    return tmp_path
+
+
+def test_avatars_are_discovered_from_the_install(tmp_path):
+    clo = FakeClo()
+    clo.asset_root = str(_fake_avatar_assets(tmp_path))
+
+    found = Session(client=clo).avatars()
+
+    assert {a["name"] for a in found} == {
+        "FV2.1_Mia", "MV2.1_Luka", "FV2.1_Mannequin"}
+    assert {a["group"] for a in found} == {"Female", "Male", "Mannequin"}
+
+
+def test_load_avatar_matches_on_part_of_a_name(tmp_path):
+    clo = FakeClo()
+    clo.asset_root = str(_fake_avatar_assets(tmp_path))
+
+    out = Session(client=clo).load_avatar("mia")
+
+    assert out["loaded"] is True
+    assert out["name"] == "FV2.1_Mia"
+    assert clo.avatar_loaded.endswith("FV2.1_Mia.avt")
+
+
+def test_load_avatar_matches_on_a_group(tmp_path):
+    clo = FakeClo()
+    clo.asset_root = str(_fake_avatar_assets(tmp_path))
+
+    out = Session(client=clo).load_avatar("Mannequin")
+
+    assert out["name"] == "FV2.1_Mannequin"
+
+
+def test_a_wrong_avatar_name_lists_the_real_ones(tmp_path):
+    clo = FakeClo()
+    clo.asset_root = str(_fake_avatar_assets(tmp_path))
+
+    out = Session(client=clo).load_avatar("Brenda")
+
+    assert out["loaded"] is False
+    assert "FV2.1_Mia" in out["available"]
+
+
+def test_load_avatar_warns_when_clo_reports_no_valid_avatar(tmp_path):
+    """ImportAvatar returning true is not proof a body arrived."""
+    clo = FakeClo()
+    clo.asset_root = str(_fake_avatar_assets(tmp_path))
+    real = clo.request
+
+    def no_body(op, params=None, timeout=None):
+        if op == "import_avatar":
+            return {"loaded": True, "valid": False}
+        return real(op, params, timeout)
+
+    clo.request = no_body
+    out = Session(client=clo).load_avatar("mia")
+
+    assert "warning" in out
+
+
+def test_load_avatar_checkpoints_a_dirty_document_first(tmp_path):
+    """An import against unsaved changes makes CLO raise a modal."""
+    clo = FakeClo()
+    clo.asset_root = str(_fake_avatar_assets(tmp_path))
+    clo.dirty = True
+
+    out = Session(client=clo).load_avatar("mia")
+
+    assert out.get("saved_first") is True
+    assert clo.dirty is False

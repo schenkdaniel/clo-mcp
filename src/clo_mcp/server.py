@@ -238,6 +238,26 @@ def clo_checkpoint(label: str = "") -> Any:
 
 
 @mcp.tool()
+def clo_load_avatar(name: str = "") -> Any:
+    """Put an avatar in the scene so a garment has a body to drape on.
+
+    Importing a block or garment brings pattern pieces only -- no body. A
+    garment then simulates against nothing, which reads as a drape that went
+    wrong rather than a missing avatar.
+
+    Call with no name for the first available, or part of one (\"Mia\",
+    \"Female\", \"Mannequin\"). A wrong name comes back with the list.
+    """
+    return _guard(session.load_avatar, name)
+
+
+@mcp.tool()
+def clo_avatars() -> Any:
+    """List the avatar files this CLO install ships with."""
+    return _guard(session.avatars)
+
+
+@mcp.tool()
 def clo_unstick() -> Any:
     """Unfreeze CLO when its window has stopped painting or taking input.
 

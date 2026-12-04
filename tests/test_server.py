@@ -26,7 +26,9 @@ EXPECTED_TOOLS = {
     "clo_status", "clo_bridge_setup", "clo_library", "clo_open_library_item",
     "clo_scene", "clo_measure", "clo_plan_fit_change",
     "clo_plan_garment_change", "clo_draft_block", "clo_apply_plan",
-    "clo_checkpoint", "clo_unstick",
+    "clo_checkpoint", "clo_load_avatar",
+    "clo_avatars",
+    "clo_unstick",
     "clo_restore", "clo_simulate", "clo_look",
     "clo_api_search", "clo_run_python",
 }

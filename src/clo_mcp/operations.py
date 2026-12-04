@@ -44,6 +44,13 @@ from .topology import (
 # trouser without making every edit feel slow.
 DEFAULT_SIMULATE_STEPS = 40
 
+# Every CLO call runs on CLO's GUI thread, so a long one is a frozen window
+# for its duration. Each bridge round trip is a separate timer tick, which
+# means slicing a long job into several calls hands the main thread back to
+# Qt in between and the window keeps painting. Measured at roughly 0.024s
+# per simulation step, so five steps is well under a tenth of a second.
+SIMULATE_CHUNK_STEPS = 5
+
 CHECKPOINT_DIR = os.path.join(os.path.expanduser("~"), ".clo-mcp", "checkpoints")
 
 
@@ -311,6 +318,58 @@ class Session:
             # definition rather than unknown.
             "stale": bool(shipped) and running != shipped,
         }
+
+    def avatars(self) -> list[dict[str, Any]]:
+        """The avatar files this CLO install ships with."""
+        root = self.client.call("utility_api", "GetCLOAssetFolderPath", True)
+        base = Path(str(root)) if root else None
+        if base is None or not base.exists():
+            return []
+        return [
+            {"name": path.stem, "group": path.parent.name, "path": str(path)}
+            for path in sorted(base.rglob("*.avt"))
+        ]
+
+    def load_avatar(self, name: str = "") -> dict[str, Any]:
+        """Put an avatar in the scene so the garment has a body to drape on.
+
+        Without one a garment simulates against nothing, which looks like a
+        drape that went wrong rather than a missing body.
+        """
+        available = self.avatars()
+        if not available:
+            return {"loaded": False,
+                    "error": "no .avt files found in this install's assets"}
+        if name:
+            wanted = name.strip().lower()
+            matches = [a for a in available
+                       if wanted in a["name"].lower()
+                       or wanted == a["group"].lower()]
+            if not matches:
+                return {
+                    "loaded": False,
+                    "error": f"no avatar matching {name!r}",
+                    "available": [a["name"] for a in available],
+                }
+            chosen = matches[0]
+        else:
+            chosen = available[0]
+
+        settled = self._settle_before_opening(f"before-avatar-{chosen['name']}")
+        out = dict(self.client.request(
+            "import_avatar", {"path": chosen["path"]}, timeout=LONG_TIMEOUT
+        ) or {})
+        out["name"] = chosen["name"]
+        out["group"] = chosen["group"]
+        out["view_fitted"] = self.fit_view()
+        if settled:
+            out.update(settled)
+        if not out.get("valid"):
+            out["warning"] = (
+                "CLO reports no valid avatar after the import, so the garment "
+                "still has nothing to drape on."
+            )
+        return out
 
     def unstick(self) -> dict[str, Any]:
         """Clear whatever is making CLO look frozen, and repaint it.
@@ -1203,11 +1262,30 @@ class Session:
         # a count had been given, which meant the default never worked at
         # all. Try the count first, then bare, for builds that differ.
         count = DEFAULT_SIMULATE_STEPS if steps is None else steps
-        self._call_variants(module, fn, (count,), (), timeout=LONG_TIMEOUT)
+        # Slice it so CLO keeps painting. One Simulate(40) holds the GUI
+        # thread for the whole run; eight Simulate(5) calls give it back
+        # seven times on the way.
+        done = 0
+        chunks = 0
+        while done < count:
+            chunk = min(SIMULATE_CHUNK_STEPS, count - done)
+            try:
+                self.client.call(module, fn, chunk, timeout=LONG_TIMEOUT)
+            except BridgeError:
+                # A build whose Simulate takes no argument cannot be
+                # sliced; run it once and stop.
+                self.client.call(module, fn, timeout=LONG_TIMEOUT)
+                chunks += 1
+                done = count
+                break
+            done += chunk
+            chunks += 1
         self.fit_view()
         return {
             "ran": True,
             "via": f"{module}.{fn}",
+            "steps": count,
+            "chunks": chunks,
             "note": (
                 "cloth simulation is not deterministic between runs, so do not "
                 "read small differences between two drapes as the effect of an "
