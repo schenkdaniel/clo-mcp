@@ -5,6 +5,9 @@ name: Release
 # release by hand.
 #
 #   git tag v0.1.0 && git push origin v0.1.0
+#
+# Or, without a clone: Actions -> Release -> Run workflow, and give it the
+# tag. gh creates the tag at the default branch's head.
 
 on:
   push:
@@ -12,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to publish (e.g. v0.1.0)"
+        description: "Tag to publish, matching manifest.json (e.g. v0.1.0)"
         required: true
 
 permissions:
@@ -49,11 +52,25 @@ jobs:
             exit 1
           fi
 
+      # Three routes end up here and all of them have to work:
+      #   - pushing a tag from a clone
+      #   - running this workflow by hand with a tag
+      #   - drafting a release in the web UI, which creates the tag itself
+      # The last one means a release may already exist by the time we run, so
+      # creating one unconditionally would fail. Attach to it instead.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          gh release create "$TAG" dist/clo-mcp.mcpb \
-            --title "clo-mcp $TAG" \
-            --generate-notes
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists; attaching the bundle to it"
+            gh release upload "$TAG" dist/clo-mcp.mcpb --clobber
+          else
+            echo "creating release $TAG"
+            gh release create "$TAG" dist/clo-mcp.mcpb \
+              --title "clo-mcp $TAG" \
+              --generate-notes
+          fi
+          gh release view "$TAG" --json tagName,assets \
+            --jq '"published \(.tagName) with: \(.assets[].name)"' 
