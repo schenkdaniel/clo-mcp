@@ -62,6 +62,8 @@ class FakeClo(BridgeClient):
         self.asset_root = None
         self.y_flip = None
         self.renormalise = True
+        self.world_x = {}      # piece index -> where it sits in the 2D window
+        self._frames = {}
         self.avatar_loaded = None
         # A healthy bridge by default: a real OS timer, ticking on its own.
         self.backend = "win32-message-window"
@@ -253,13 +255,51 @@ class FakeClo(BridgeClient):
             return True
         raise AssertionError(f"fake has no behaviour for {fn}")
 
-    def _flip(self, y):
-        """CLO's line API mirrors y about a per-piece constant.
+    # -- the two coordinate frames -----------------------------------------
+    #
+    # Modelled on what CLO 2026.2.180 was measured doing. Each piece sits
+    # somewhere in the 2D window's world frame, which never moves.
+    # GetPatternOutlinePoints reports points relative to the piece's own
+    # bounding box, so those numbers shift whenever the shape changes.
+    # GetPatternLineInfo and MovePatternPoint both speak world coordinates,
+    # with y mirrored. self.outlines holds the REPORTED numbers.
 
-        None keeps the old shared-frame behaviour for tests that predate
-        this; a number models a real CLO build.
-        """
-        return y if self.y_flip is None else self.y_flip - y
+    def _frame(self, pi):
+        if pi not in self._frames:
+            pts = self.outlines[pi]
+            self._frames[pi] = {
+                "ox": float(self.world_x.get(pi, 0.0)),   # world x of reported x=0
+                "c": self.y_flip,                         # world y of reported y=0, mirrored
+                "oy": 0.0,                                # used when y is not mirrored
+                "base_x": min(q[0] for q in pts),
+                "base_y": min(q[1] for q in pts),
+            }
+        return self._frames[pi]
+
+    def _to_world(self, pi, x, y):
+        f = self._frame(pi)
+        wy = (y + f["oy"]) if f["c"] is None else (f["c"] - y)
+        return x + f["ox"], wy
+
+    def _to_reported(self, pi, wx, wy):
+        f = self._frame(pi)
+        y = (wy - f["oy"]) if f["c"] is None else (f["c"] - wy)
+        return wx - f["ox"], y
+
+    def _renormalise(self, pi):
+        """Keep reported coordinates anchored to the bounding box."""
+        f = self._frame(pi)
+        pts = self.outlines[pi]
+        dx = min(q[0] for q in pts) - f["base_x"]
+        dy = min(q[1] for q in pts) - f["base_y"]
+        if not dx and not dy:
+            return
+        self.outlines[pi] = [[q[0] - dx, q[1] - dy] for q in pts]
+        f["ox"] += dx                 # the world has not moved; the box has
+        if f["c"] is None:
+            f["oy"] += dy
+        else:
+            f["c"] -= dy
 
     def _line_info(self, index):
         pts = [Pt(x, y) for x, y in self.outlines[index]]
@@ -272,10 +312,10 @@ class FakeClo(BridgeClient):
                 "length": polyline_length(span),
                 "orientation": "vertical" if key in (OUTSEAM, INSEAM) else "horizontal",
                 "location": names[key],
-                "start": {"x": span[0].x, "y": self._flip(span[0].y)},
-                "end": {"x": span[-1].x, "y": self._flip(span[-1].y)},
-                "mid": {"x": span[len(span) // 2].x,
-                        "y": self._flip(span[len(span) // 2].y)},
+                "start": dict(zip("xy", self._to_world(index, span[0].x, span[0].y))),
+                "end": dict(zip("xy", self._to_world(index, span[-1].x, span[-1].y))),
+                "mid": dict(zip("xy", self._to_world(
+                    index, span[len(span) // 2].x, span[len(span) // 2].y))),
             })
         return json.dumps({"lineCount": len(lines), "lines": lines})
 
@@ -285,22 +325,13 @@ class FakeClo(BridgeClient):
         for m in moves:
             pi, pt = int(m["pattern"]), int(m["point"])
             if not self.ignore_moves:
-                # MovePatternPoint takes y in the mirrored frame, so a
-                # caller that sends the wanted y straight through lands the
-                # point at C - y. Modelling that is the only way a test can
-                # notice.
-                self.outlines[pi][pt] = [float(m["x"]),
-                                         self._flip(float(m["y"]))]
+                # MovePatternPoint takes world coordinates. A caller that
+                # sends bounding-box-relative numbers lands the point in the
+                # wrong place, which is the only way a test can notice.
+                rx, ry = self._to_reported(pi, float(m["x"]), float(m["y"]))
+                self.outlines[pi][pt] = [rx, ry]
                 if self.renormalise:
-                    # CLO reports every piece with its bounding box at the
-                    # origin. A point written at a negative coordinate does
-                    # not stay negative; the whole piece translates.
-                    pts = self.outlines[pi]
-                    mx = min(q[0] for q in pts)
-                    my = min(q[1] for q in pts)
-                    if mx or my:
-                        self.outlines[pi] = [[q[0] - mx, q[1] - my]
-                                             for q in pts]
+                    self._renormalise(pi)
             applied += 1
             if pi not in touched:
                 touched.append(pi)
@@ -1554,3 +1585,59 @@ def test_a_widening_moves_both_sides_outward_without_collision():
 
     assert rightward == sorted(rightward, reverse=True)
     assert leftward == sorted(leftward)
+
+
+# ---------------------------------------------------------------------------
+# A piece that does not sit at the world origin
+#
+# The trouser front happens to sit at world x = 0 in CLO's 2D window, so
+# writing bounding-box-relative x "worked" on it and the mismatch went
+# unnoticed. The back panel beside it sits 411.79mm to the right, and every
+# write to it landed 411.79mm out. Two workarounds were built on the wrong
+# explanation before one point was moved at a time and watched.
+# ---------------------------------------------------------------------------
+
+def test_a_piece_away_from_the_world_origin_is_edited_correctly(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+
+    clo = FakeClo()
+    clo.y_flip = 1037.11
+    clo.world_x = {0: 411.79}        # as measured for the trouser back
+    s = Session(client=clo)
+
+    before = [list(q) for q in clo.outlines[0]]
+    width_before = max(q[0] for q in before) - min(q[0] for q in before)
+
+    plan = s.plan_fit_change(pieces=[0], delta_mm=160.0)
+    assert plan["safe_to_apply"], plan.get("violations")
+    out = s.apply_plan(plan["plan_id"], simulate=False, look=False)
+
+    assert out["applied"] is True, out.get("verification")
+    after = clo.outlines[0]
+    width_after = max(q[0] for q in after) - min(q[0] for q in after)
+    assert abs((width_after - width_before) - 160.0) < 2.0
+
+
+def test_the_world_offset_is_read_from_the_line_data():
+    clo = FakeClo()
+    clo.y_flip = 1037.11
+    clo.world_x = {0: 411.79, 1: -339.1}
+    scene = Session(client=clo)._scene([0, 1])
+
+    assert abs(scene.by_index(0).x_offset() - 411.79) < 0.01
+    assert abs(scene.by_index(1).x_offset() + 339.1) < 0.01
+
+
+def test_seams_still_measure_on_a_piece_away_from_the_origin():
+    """The line-to-point mapping was checked on x, which only matched for
+    a piece sitting at world zero."""
+    clo = FakeClo()
+    clo.y_flip = 1037.11
+    clo.world_x = {0: 411.79}
+    piece = Session(client=clo)._scene([0]).by_index(0)
+
+    assert piece.line_index_offset() is not None or all(
+        piece.line_length_now(ln.index) > 0 for ln in piece.lines)
+    for ln in piece.lines:
+        assert abs(piece.line_length_now(ln.index) - ln.length) < 1.0

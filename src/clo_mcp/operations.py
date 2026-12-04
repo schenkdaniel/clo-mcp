@@ -1306,14 +1306,23 @@ class Session:
             if not has_evidence:
                 unknown_frame.append(m.piece_index)
                 continue
-            dx, dy = shift.get(m.piece_index, (0.0, 0.0))
-            want_x = m.after.x - dx
-            want_y = m.after.y - dy
+            # MovePatternPoint works in the 2D window's world frame, which
+            # stays put while the piece is edited. So each target converts
+            # once, from the frame the plan was read in: add the piece's
+            # world x position, and mirror y about its constant. The origin
+            # shift above is for *verification* only -- the reported,
+            # bounding-box-relative numbers move, the world does not.
+            xo = piece.x_offset()
+            if xo is None:
+                # Line data exists but no single shift lines it up with the
+                # outline, so the piece's world position is unknown.
+                unknown_frame.append(m.piece_index)
+                continue
             flip = piece.y_flip_constant()
-            y = want_y if flip is None else flip - want_y
+            y = m.after.y if flip is None else flip - m.after.y
             moves.append({
                 "pattern": m.piece_index, "point": m.point_index,
-                "x": want_x, "y": y,
+                "x": m.after.x + xo, "y": y,
             })
         if unknown_frame:
             # Guessing here corrupts geometry silently, so refuse instead.
@@ -1322,10 +1331,11 @@ class Session:
                 "reason": (
                     "cannot tell which y frame CLO wants for piece(s) "
                     + ", ".join(str(i) for i in sorted(set(unknown_frame)))
-                    + ". MovePatternPoint mirrors y about a per-piece "
-                    "constant, and that constant could not be derived from "
-                    "this piece's line data, so writing would move points to "
-                    "the wrong height. Nothing was changed."
+                    + ". MovePatternPoint works in the 2D window's world "
+                    "frame -- offset in x and mirrored in y relative to what "
+                    "the outline reports -- and that frame could not be "
+                    "derived from this piece's line data, so writing would "
+                    "put points in the wrong place. Nothing was changed."
                 ),
                 "checkpoint": out.get("checkpoint"),
             }

@@ -334,3 +334,59 @@ is the entire point of the edit. Use a point the batch does not touch:
 its reported position can only change if the frame moved under it. Where
 every point of a piece is being moved there is no such witness and no
 compensation is possible.
+
+
+## The coordinate frames, stated once and correctly
+
+Several notes above describe pieces of this from the outside -- "the y axes
+are mirrored", "CLO renormalises to the origin", "the frame slides under a
+batch". They were each written from one symptom. This is the model that
+explains all of them, measured by moving single points and watching every
+other point (CLO 2026.2.180).
+
+There are two frames.
+
+**The world frame** is the 2D pattern window. Every piece sits somewhere in
+it, laid out beside the others. It does not move when a piece is edited.
+`GetPatternLineInfo` reports in it. `MovePatternPoint` writes in it.
+
+**The reported frame** is what `GetPatternOutlinePoints` returns: points
+relative to the piece's own bounding box, y pointing the other way. It
+shifts whenever the shape changes, because the box does.
+
+For one piece, at one moment:
+
+```
+x_world = x_reported + Ox
+y_world = C - y_reported
+```
+
+`Ox` and `C` are per piece and both fall out of the line data: line
+endpoints are outline points seen from the world frame. On the women's
+trouser block: front-left `Ox = 0`, front-right `-339.10`, back-left
+`411.79`, back-right `-732.87`, waistband `-342.90`.
+
+What each earlier symptom really was:
+
+- *"x agrees, y is mirrored"* -- true only of the front-left panel, which
+  happens to sit at world x = 0.
+- *"CLO renormalises the piece to the origin"* -- nothing is renormalised.
+  The reported numbers are box-relative, so moving the leftmost point
+  changes all of them. The world positions of the other points did not
+  change.
+- *"the frame slides under a batch"* -- it does not. World targets computed
+  once at the start of a batch stay valid to the end. The "drift
+  compensation" built on that reading reacted to box-relative numbers and
+  ran the back panel out to 2000mm; it has been removed.
+
+So the write path converts each target once, from the frame the plan was
+read in, and sends world coordinates. Only *verification* needs to know the
+box moved, because it reads reported numbers back.
+
+Two rules survive unchanged, and were real: CLO silently refuses a move
+that would cross the outline (hence travel ordering), and linked panels
+mirror each other's moves.
+
+The lesson is in how long this took. Three patches were written against
+three wrong explanations, each fitted to the last failure. One call that
+moved one point and diffed the whole outline gave the answer immediately.

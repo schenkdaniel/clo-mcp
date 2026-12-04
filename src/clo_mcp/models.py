@@ -86,6 +86,7 @@ class Piece:
     # Worked out once per piece, then reused.
     _line_offset: Any = _UNSET
     _y_flip: Any = _UNSET
+    _x_off: Any = _UNSET
 
     def with_moves(self, moves: dict[int, Pt]) -> "Piece":
         """A copy with the given outline points relocated.  Used to predict the
@@ -104,7 +105,8 @@ class Piece:
         # edited outline would fail to find a mapping that is still correct.
         return replace(self, outline=pts, lines=list(self.lines),
                        _line_offset=self.line_index_offset(),
-                       _y_flip=self.y_flip_constant())
+                       _y_flip=self.y_flip_constant(),
+                       _x_off=self.x_offset())
 
     def line_point_span(self, line_index: int) -> list[int]:
         """Outline point indices lying along ``line_index``, in order.
@@ -144,8 +146,9 @@ class Piece:
                 "points, so it cannot be located"
             )
         flip = self.y_flip_constant()
-        start_pt = self._to_outline_frame(line.start, flip)
-        end_pt = self._to_outline_frame(line.end, flip)
+        xo = self.x_offset() or 0.0
+        start_pt = self._to_outline_frame(Pt(line.start.x - xo, line.start.y), flip)
+        end_pt = self._to_outline_frame(Pt(line.end.x - xo, line.end.y), flip)
 
         i0 = min(range(len(self.outline)),
                  key=lambda i: dist(self.outline[i], start_pt))
@@ -180,20 +183,66 @@ class Piece:
         if any(ln.start is None or ln.end is None for ln in self.lines):
             return None
 
+        xo = self.x_offset() or 0.0
         for k in range(n):
             ok = True
             for position, ln in enumerate(self.lines):
                 assert ln.start is not None and ln.end is not None
                 a = self.outline[(position + k) % n]
                 b = self.outline[(position + k + 1) % n]
-                if (abs(ln.start.x - a.x) > LINE_MATCH_TOL_MM
-                        or abs(ln.end.x - b.x) > LINE_MATCH_TOL_MM):
+                if (abs(ln.start.x - xo - a.x) > LINE_MATCH_TOL_MM
+                        or abs(ln.end.x - xo - b.x) > LINE_MATCH_TOL_MM):
                     ok = False
                     break
             if ok:
                 self._line_offset = k
                 return k
         return None
+
+    def x_offset(self) -> float | None:
+        """Where this piece sits in CLO's 2D window, along x.
+
+        ``GetPatternOutlinePoints`` reports points relative to the piece's
+        own bounding box. ``GetPatternLineInfo`` and ``MovePatternPoint``
+        both work in the 2D window's world frame, where each piece sits
+        wherever it was laid out. Measured on CLO 2026.2.180: the women's
+        trouser front sits at world x = 0, which is why it looked as though
+        the two APIs "agree on x"; the back panel next to it sits 411.79mm
+        to the right, and every write to it landed 411.79mm out.
+
+        The world frame does not move when the piece is edited -- only the
+        bounding-box-relative numbers do -- so this is read once and stays
+        valid for a whole batch of moves.
+
+        None means there is no line data to derive it from.
+        """
+        if self._x_off is not _UNSET:
+            return self._x_off
+        self._x_off = None
+        ends = [pt for ln in self.lines for pt in (ln.start, ln.end)
+                if pt is not None]
+        if not ends or not self.outline:
+            return None
+
+        # Every line endpoint is some outline point seen from the world
+        # frame, so the offset is whichever shift lands all of them on
+        # outline points. Comparing the two minimums is not enough: where a
+        # line spans several points its endpoints are only a subset, and the
+        # leftmost outline point need not be among them.
+        xs = [pt.x for pt in self.outline]
+
+        def misses(d: float) -> int:
+            return sum(
+                1 for e in ends
+                if min(abs(e.x - d - x) for x in xs) > LINE_MATCH_TOL_MM
+            )
+
+        candidates = [min(e.x for e in ends) - min(xs)]
+        candidates += [ends[0].x - x for x in xs]
+        best = min(candidates, key=lambda d: (misses(d), abs(d)))
+        if misses(best) == 0:
+            self._x_off = 0.0 if abs(best) <= LINE_MATCH_TOL_MM else best
+        return self._x_off
 
     def y_flip_constant(self) -> float | None:
         """The constant C in ``y_line = C - y_outline``, if the axes differ.
