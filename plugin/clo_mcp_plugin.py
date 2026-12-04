@@ -71,13 +71,28 @@ RECENT_OPS_KEPT = 20
 # Kept in step with manifest.json by a test. The server compares this
 # against the copy it shipped, so a CLO-side script left over from an
 # earlier version is reported plainly instead of failing as "unknown op".
-PLUGIN_VERSION = "0.4.3"
+PLUGIN_VERSION = "0.4.4"
 DEFAULT_PORT = 9877
 PORT_ATTEMPTS = 10
 TICK_MS = 50
 WM_TIMER = 0x0113
 HWND_MESSAGE = -3
 WINDOW_CLASS_NAME = "ClaudeBridgeTimerWindow"
+
+# A window class is registered process-wide and keeps the window procedure
+# it was first registered with. Reusing one name means the second bridge in
+# a CLO session creates its window against the FIRST bridge's procedure --
+# RegisterClassW returns 1410, "class already exists", which looked
+# harmless. That procedure belongs to a stopped bridge, so its tick()
+# returns at once and the live bridge's timer appears never to fire: a
+# valid timer id, no error, and ticks stuck at zero. A fresh name per
+# bridge avoids the collision entirely.
+_CLASS_SERIAL = [0]
+
+
+def _unique_class_name():
+    _CLASS_SERIAL[0] += 1
+    return "%s_%d_%d" % (WINDOW_CLASS_NAME, os.getpid(), _CLASS_SERIAL[0])
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
 
 STATE_DIR = os.path.join(os.path.expanduser("~"), ".clo-mcp")
@@ -709,17 +724,19 @@ class Bridge(object):
             self._wndproc = wndproc_type(_wndproc)
             cls = WNDCLASS()
             cls.lpfnWndProc = self._wndproc
-            cls.lpszClassName = WINDOW_CLASS_NAME
+            class_name = _unique_class_name()
+            self._class_name = class_name
+            cls.lpszClassName = class_name
             cls.hInstance = None
             self._wndclass = cls
 
             atom = user32.RegisterClassW(ctypes.byref(cls))
             if not atom:
-                err = ctypes.get_last_error()
-                # 1410 is "class already exists", which is fine on a reload.
-                if err != 1410:
-                    self.timer_error = "RegisterClassW failed (%d)" % err
-                    return False
+                # With a unique name per bridge there is no benign "class
+                # already exists" case left, so any failure here is real.
+                self.timer_error = ("RegisterClassW failed (%d)"
+                                    % ctypes.get_last_error())
+                return False
 
             # A message-only window is tidiest, but it is not essential:
             # any real window receives WM_TIMER. If HWND_MESSAGE is
@@ -730,7 +747,7 @@ class Bridge(object):
             for label, parent in (("message-only", wintypes.HWND(HWND_MESSAGE)),
                                   ("hidden top-level", None)):
                 handle = user32.CreateWindowExW(
-                    0, WINDOW_CLASS_NAME, WINDOW_CLASS_NAME, 0,
+                    0, class_name, class_name, 0,
                     0, 0, 0, 0, parent, None, None, None,
                 )
                 if handle:
