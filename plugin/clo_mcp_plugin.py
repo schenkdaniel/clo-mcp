@@ -165,23 +165,47 @@ def op_probe(_params):
                 continue
         surface[name] = sorted(names)
 
-    version = "unknown"
-    util = mods.get("utility_api")
-    if util is not None:
-        for getter in ("GetCLOVersion", "GetVersion", "GetCloVersion",
-                       "GetAppVersion", "GetProgramVersion"):
-            fn = getattr(util, getter, None)
-            if fn is None:
-                continue
-            try:
-                got = fn()
-            except Exception:
-                continue
-            if got:
-                version = str(got)
-                break
+    version = _read_version(mods.get("utility_api"))
     return {"version": version, "surface": surface,
             "function_count": sum(len(v) for v in surface.values())}
+
+
+def _read_version(util):
+    """CLO reports its version in three pieces, not one.
+
+    Verified on CLO 2026.2.180: there is no GetCLOVersion. There are
+    GetMajorVersion, GetMinorVersion and GetPatchVersion, so the version has
+    to be assembled. The single-getter names are still tried afterwards in
+    case an older or newer build has one.
+    """
+    if util is None:
+        return "unknown"
+    parts = []
+    for getter in ("GetMajorVersion", "GetMinorVersion", "GetPatchVersion"):
+        fn = getattr(util, getter, None)
+        if fn is None:
+            parts = []
+            break
+        try:
+            parts.append(str(fn()))
+        except Exception:
+            parts = []
+            break
+    if len(parts) == 3:
+        return ".".join(parts)
+
+    for getter in ("GetCLOVersion", "GetVersion", "GetCloVersion",
+                   "GetAppVersion", "GetProgramVersion"):
+        fn = getattr(util, getter, None)
+        if fn is None:
+            continue
+        try:
+            got = fn()
+        except Exception:
+            continue
+        if got:
+            return str(got)
+    return "unknown"
 
 
 def op_call(params):

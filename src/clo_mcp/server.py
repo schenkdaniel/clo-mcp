@@ -53,15 +53,19 @@ def clo_bridge_setup() -> Any:
 
 
 @mcp.tool()
-def clo_library() -> Any:
-    """List the garments, blocks and avatars this CLO install ships with.
+def clo_library(detail: bool = False) -> Any:
+    """List the blocks, garments and avatars this CLO install ships with.
 
-    Check this before drafting anything from scratch. A bundled garment or
-    modular block is professionally drafted, already sewn, and CLO already
-    knows its seam relationships, so modifying one is both easier and better
-    than building a pattern from measurements.
+    Check this before drafting anything from scratch. A bundled block is
+    professionally drafted, already sewn, and CLO already knows its seam
+    relationships, so modifying one is both easier and better than building a
+    pattern from measurements.
+
+    Returns grouped counts by folder. A full CLO install has around 300
+    modular blocks, so pass detail=true only once you know which group you
+    want.
     """
-    return _guard(session.library)
+    return _guard(session.library, detail=detail)
 
 
 @mcp.tool()

@@ -101,7 +101,27 @@ class Session:
         if self._caps is None or refresh:
             probe = self.client.request("probe")
             self._caps = caps_mod.from_probe(probe)
+            if self._caps.version == "unknown":
+                self._caps.version = self._version_from_parts()
         return self._caps
+
+    def _version_from_parts(self) -> str:
+        """Assemble the version CLO reports in three pieces.
+
+        A bridge registered before this was fixed returns "unknown" from its
+        probe, and re-registering a plug-in is a worse answer than asking
+        again from here.
+        """
+        parts = []
+        for getter in ("GetMajorVersion", "GetMinorVersion", "GetPatchVersion"):
+            try:
+                parts.append(str(self.client.call("utility_api", getter)))
+            except Exception:
+                # The version is cosmetic. Nothing about failing to read it
+                # should be allowed to take down clo_status, which is the one
+                # tool someone reaches for when things are already wrong.
+                return "unknown"
+        return ".".join(parts)
 
     def _scene(self, indices: Sequence[int] | None = None) -> Scene:
         from .reader import read_scene
@@ -186,7 +206,7 @@ class Session:
             "copied_from": str(source),
         }
 
-    def library(self) -> dict[str, Any]:
+    def library(self, detail: bool = False) -> dict[str, Any]:
         """What CLO actually ships, read off this install.
 
         Worth reading rather than assuming. CLO's bundled *garments* are thin
@@ -233,11 +253,29 @@ class Session:
                 "folder": str(path.parent.relative_to(base)),
             })
 
-        out: dict[str, Any] = {
-            "asset_root": str(base),
-            "total": total,
-            **{k: v for k, v in found.items() if v},
-        }
+        out: dict[str, Any] = {"asset_root": str(base), "total": total}
+        if detail:
+            out.update({k: v for k, v in found.items() if v})
+        else:
+            # 300-odd entries as full paths is tens of kilobytes of noise.
+            # Grouped counts are what a caller needs to choose; detail=True
+            # gets the paths once a group has been picked.
+            for group, items in found.items():
+                if not items:
+                    continue
+                folders: dict[str, int] = {}
+                for item in items:
+                    folders[item["folder"]] = folders.get(item["folder"], 0) + 1
+                out[group] = {
+                    "count": len(items),
+                    "folders": dict(sorted(folders.items(),
+                                           key=lambda kv: -kv[1])),
+                    "examples": [i["name"] for i in items[:5]],
+                }
+            out["detail_hint"] = (
+                "call again with detail=true for every path, or "
+                "clo_open_library_item with a name"
+            )
         empty = [k for k, v in found.items() if not v]
         if empty:
             out["none_found"] = empty
@@ -258,7 +296,8 @@ class Session:
 
     def open_library_item(self, name: str) -> dict[str, Any]:
         """Open a bundled garment, block or avatar by name."""
-        lib = self.library()
+        # detail=True: this needs the paths, not the grouped counts.
+        lib = self.library(detail=True)
         candidates: list[dict[str, str]] = []
         for group in ("garments", "projects", "blocks", "blocks_legacy", "avatars"):
             candidates.extend(lib.get(group) or [])

@@ -478,15 +478,27 @@ def test_library_reads_what_the_install_actually_ships(tmp_path, monkeypatch):
         lambda mod, fn, args, _o=client._dispatch: (
             str(root) if fn == "GetCLOAssetFolderPath" else _o(mod, fn, args)))
 
-    lib = Session(client=client).library()
+    session = Session(client=client)
+
+    # Grouped by default: a real install has ~300 blocks and returning every
+    # path is tens of kilobytes the caller did not ask for.
+    lib = session.library()
     assert lib["total"] == 5, "the .txt must not be counted"
-    assert {g["name"] for g in lib["garments"]} == {
+    assert lib["garments"]["count"] == 2
+    assert lib["blocks"]["count"] == 2
+    assert "Womens_Jackets" in next(iter(lib["blocks"]["folders"]))
+    assert set(lib["garments"]["examples"]) == {
         "Male_T-shirt", "Female_T-shirt"}
-    assert {b["name"] for b in lib["blocks"]} == {
-        "Single_Breasted", "Double_Breasted"}
-    assert lib["avatars"][0]["name"] == "Female_Emma"
-    assert "Womens_Jackets" in lib["blocks"][0]["folder"]
+    assert "detail_hint" in lib
     assert "clo_open_library_item" in lib["note"]
+
+    # detail=True gives the paths.
+    full = session.library(detail=True)
+    assert {g["name"] for g in full["garments"]} == {
+        "Male_T-shirt", "Female_T-shirt"}
+    assert full["avatars"][0]["name"] == "Female_Emma"
+    assert all("path" in b for b in full["blocks"])
+    assert "detail_hint" not in full
 
 
 def test_library_explains_an_empty_asset_folder(tmp_path, monkeypatch):
@@ -540,3 +552,31 @@ def test_opening_a_library_item_by_partial_name(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="nothing in the library matches"):
         s.open_library_item("tuxedo")
+
+
+def test_version_is_assembled_from_the_three_getters(tmp_path, monkeypatch):
+    """CLO 2026.2 has no GetCLOVersion.
+
+    It has GetMajorVersion, GetMinorVersion and GetPatchVersion, so a probe
+    that finds no single getter must ask for the pieces rather than give up
+    and report 'unknown'.
+    """
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    client = FakeClo(version="unknown")
+    client.surface["utility_api"] = sorted(client.surface["utility_api"] + [
+        "GetMajorVersion", "GetMinorVersion", "GetPatchVersion"])
+    real = client._dispatch
+    parts = {"GetMajorVersion": 2026, "GetMinorVersion": 2, "GetPatchVersion": 180}
+    monkeypatch.setattr(
+        client, "_dispatch",
+        lambda mod, fn, args: parts[fn] if fn in parts else real(mod, fn, args))
+
+    assert Session(client=client).caps().version == "2026.2.180"
+
+
+def test_version_stays_unknown_when_the_pieces_are_missing(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    client = FakeClo(version="unknown")
+    assert Session(client=client).caps().version == "unknown"
