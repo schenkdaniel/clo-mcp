@@ -71,7 +71,7 @@ RECENT_OPS_KEPT = 20
 # Kept in step with manifest.json by a test. The server compares this
 # against the copy it shipped, so a CLO-side script left over from an
 # earlier version is reported plainly instead of failing as "unknown op".
-PLUGIN_VERSION = "0.4.1"
+PLUGIN_VERSION = "0.4.2"
 DEFAULT_PORT = 9877
 PORT_ATTEMPTS = 10
 TICK_MS = 50
@@ -673,6 +673,18 @@ class Bridge(object):
             user32.DefWindowProcW.argtypes = [
                 wintypes.HWND, wintypes.UINT, UINT_PTR, LONG_PTR]
             user32.CreateWindowExW.restype = wintypes.HWND
+            # Declare these. Without argtypes ctypes marshals a Python int
+            # as a 32-bit C int, so HWND_MESSAGE (-3) arrives truncated in a
+            # 64-bit HWND parameter and CreateWindowExW fails with 1400,
+            # ERROR_INVALID_WINDOW_HANDLE.
+            user32.CreateWindowExW.argtypes = [
+                wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                wintypes.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, wintypes.HWND, wintypes.HMENU,
+                wintypes.HINSTANCE, ctypes.c_void_p,
+            ]
+            user32.RegisterClassW.argtypes = [ctypes.c_void_p]
+            user32.RegisterClassW.restype = wintypes.ATOM
             user32.SetTimer.restype = UINT_PTR
             user32.SetTimer.argtypes = [
                 wintypes.HWND, UINT_PTR, wintypes.UINT, ctypes.c_void_p]
@@ -695,13 +707,26 @@ class Bridge(object):
                     self.timer_error = "RegisterClassW failed (%d)" % err
                     return False
 
-            hwnd = user32.CreateWindowExW(
-                0, WINDOW_CLASS_NAME, WINDOW_CLASS_NAME, 0, 0, 0, 0, 0,
-                HWND_MESSAGE, None, None, None,
-            )
+            # A message-only window is tidiest, but it is not essential:
+            # any real window receives WM_TIMER. If HWND_MESSAGE is
+            # refused, an ordinary unmapped window does the job, so try
+            # both rather than giving up on the timer.
+            hwnd = None
+            attempts = []
+            for label, parent in (("message-only", wintypes.HWND(HWND_MESSAGE)),
+                                  ("hidden top-level", None)):
+                handle = user32.CreateWindowExW(
+                    0, WINDOW_CLASS_NAME, WINDOW_CLASS_NAME, 0,
+                    0, 0, 0, 0, parent, None, None, None,
+                )
+                if handle:
+                    hwnd = handle
+                    self.window_kind = label
+                    break
+                attempts.append("%s failed (%d)"
+                                % (label, ctypes.get_last_error()))
             if not hwnd:
-                self.timer_error = ("CreateWindowExW failed (%d)"
-                                    % ctypes.get_last_error())
+                self.timer_error = "CreateWindowExW: " + "; ".join(attempts)
                 return False
             self._hwnd = hwnd
 
