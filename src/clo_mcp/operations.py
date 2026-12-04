@@ -236,9 +236,12 @@ class Session:
         """Whether the open project has unsaved changes.
 
         Worth knowing before an import: CLO puts up a modal save prompt when
-        the document is dirty, and while that dialog is open CLO stops
-        servicing the bridge entirely, so every subsequent call just times
-        out. None means this build cannot tell us.
+        the document is dirty. The bridge keeps answering while that prompt
+        is open -- a Windows timer is dispatched by the dialog's own message
+        loop -- but the call that opened it never returns, and nobody may be
+        sitting there to click it. So the prompt is worth avoiding rather
+        than detecting; there is no API that reports one. None means this
+        build cannot tell us whether the document is dirty.
         """
         if "CheckZPRJForUnsavedChanges" not in self.caps().surface.get("utility_api", []):
             return None
@@ -262,6 +265,42 @@ class Session:
         except BridgeError:
             return False
 
+    def unstick(self) -> dict[str, Any]:
+        """Clear whatever is making CLO look frozen, and repaint it.
+
+        CLO raises a progress bar for its own long operations and does not
+        always take it down when one fails. What is left behind looks exactly
+        like a hang -- the window will not paint or take input -- while the
+        event loop underneath is healthy and this bridge answers normally.
+
+        Safe when nothing is wrong, so it is worth trying before concluding
+        that CLO has crashed.
+        """
+        try:
+            out = self.client.request("unstick", {})
+        except (BridgeError, RuntimeError) as exc:
+            return {
+                "cleared": [],
+                "bridge_reachable": False,
+                "error": str(exc),
+                "note": "the bridge itself did not answer, so this is not the "
+                        "stranded-progress-bar case. Check the Claude Bridge "
+                        "script is still running in CLO.",
+            }
+        cleared = (out or {}).get("cleared") or []
+        return {
+            "cleared": cleared,
+            "bridge_reachable": True,
+            "note": (
+                "progress bar cleared and the windows repainted; click into "
+                "CLO to confirm"
+                if "DeleteProgressBar" in cleared
+                else "nothing was stranded. If CLO still will not respond, a "
+                     "modal dialog is probably waiting for you -- there is no "
+                     "API to read one, so it needs a human to look."
+            ),
+        }
+
     def _settle_before_opening(self, label: str) -> dict[str, Any] | None:
         """Save first if the document is dirty, so no modal prompt appears."""
         if self.is_dirty() is not True:
@@ -271,8 +310,9 @@ class Session:
         except (BridgeError, RuntimeError) as exc:
             return {"saved_first": False, "warning": (
                 f"the open project has unsaved changes and could not be saved "
-                f"automatically ({exc}). CLO will put up a save prompt, which "
-                "blocks this connection until you answer it in CLO."
+                f"automatically ({exc}). CLO will put up a save prompt, and "
+                "the call that opens it will not return until you answer it "
+                "in CLO."
             )}
         return {"saved_first": True, "checkpoint": saved}
 

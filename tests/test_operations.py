@@ -31,7 +31,8 @@ V11_SURFACE = {
     "export_api": ["ExportZPrjW", "ExportThumbnail3D", "ExportThumbnail2D"],
     "import_api": ["ImportFileW"],
     "utility_api": ["Simulate", "GetCLOVersion", "SetZoomView",
-                    "CheckZPRJForUnsavedChanges"],
+                    "CheckZPRJForUnsavedChanges", "DeleteProgressBar",
+                    "Refresh3DWindow", "UpdatePropertyWindow"],
 }
 
 
@@ -52,6 +53,11 @@ class FakeClo(BridgeClient):
         self.written = []
         self.zoomed = 0
         self.dirty = False
+        # CLO leaves a progress bar up when one of its own long operations
+        # fails. Nothing in the API reports it; it just stops the window
+        # painting. Modelled so the suite can prove we take it down.
+        self.progress_bar_up = False
+        self.repainted = 0
 
     # -- transport --------------------------------------------------------
 
@@ -75,6 +81,15 @@ class FakeClo(BridgeClient):
                 # raises the original exception type lets code pass here
                 # that would fail against CLO.
                 raise BridgeError(f"{type(exc).__name__}: {exc}") from exc
+        if op == "unstick":
+            cleared = []
+            for fn, a in (("DeleteProgressBar", (True,)),
+                          ("Refresh3DWindow", ()),
+                          ("UpdatePropertyWindow", ())):
+                if self._have("utility_api", fn):
+                    self._dispatch("utility_api", fn, list(a))
+                    cleared.append(fn)
+            return {"cleared": cleared}
         if op == "batch":
             out = []
             for i, c in enumerate(params.get("calls") or []):
@@ -138,6 +153,20 @@ class FakeClo(BridgeClient):
                 fh.write(b"fake")
             self.written.append(path)
             return path
+        if fn == "DeleteProgressBar":
+            # Real signature is (bForce: bool). Bare calls raise, which is
+            # how a cleanup path silently never runs.
+            if len(args) != 1:
+                raise TypeError(
+                    "DeleteProgressBar(): incompatible function arguments. "
+                    "The following argument types are supported:\n    1. "
+                    "(bForce: bool) -> None"
+                )
+            self.progress_bar_up = False
+            return None
+        if fn in ("Refresh3DWindow", "UpdatePropertyWindow"):
+            self.repainted += 1
+            return None
         if fn == "CheckZPRJForUnsavedChanges":
             return self.dirty
         if fn == "SetZoomView":
@@ -818,3 +847,90 @@ def test_is_dirty_reports_none_when_the_build_cannot_tell(tmp_path, monkeypatch)
     surface["utility_api"] = [f for f in V11_SURFACE["utility_api"]
                               if f != "CheckZPRJForUnsavedChanges"]
     assert Session(client=FakeClo(surface=surface)).is_dirty() is None
+
+
+# ---------------------------------------------------------------------------
+# Unfreezing CLO
+#
+# A stranded progress bar is indistinguishable from a crash to anyone
+# looking at the window, and it was the first thing that happened in real
+# use. These pin the recovery.
+# ---------------------------------------------------------------------------
+
+def test_unstick_takes_down_a_stranded_progress_bar():
+    clo = FakeClo()
+    clo.progress_bar_up = True
+    s = Session(client=clo)
+
+    out = s.unstick()
+
+    assert clo.progress_bar_up is False
+    assert "DeleteProgressBar" in out["cleared"]
+    assert out["bridge_reachable"] is True
+
+
+def test_unstick_repaints_the_windows_too():
+    """Clearing the bar is not enough; the window has to be told to paint."""
+    clo = FakeClo()
+    clo.progress_bar_up = True
+    s = Session(client=clo)
+
+    s.unstick()
+
+    assert clo.repainted >= 1
+
+
+def test_unstick_is_harmless_when_nothing_is_wrong():
+    clo = FakeClo()
+    s = Session(client=clo)
+
+    out = s.unstick()
+
+    assert out["bridge_reachable"] is True
+    assert clo.progress_bar_up is False
+
+
+def test_delete_progress_bar_must_be_called_with_bforce():
+    """The arity trap that cost every checkpoint its restore point, again.
+
+    DeleteProgressBar(bForce) raises when called bare, so a cleanup path
+    that omits it silently never runs and the UI stays stranded.
+    """
+    clo = FakeClo()
+    with pytest.raises(Exception):
+        clo._dispatch("utility_api", "DeleteProgressBar", [])
+
+    clo.progress_bar_up = True
+    clo._dispatch("utility_api", "DeleteProgressBar", [True])
+    assert clo.progress_bar_up is False
+
+
+def test_unstick_reports_plainly_when_the_bridge_is_gone():
+    """A dead bridge is a different problem and must not look like this one."""
+    clo = FakeClo()
+
+    def refuse(op, params=None, timeout=None):
+        raise BridgeError("connection refused")
+
+    clo.request = refuse
+    s = Session(client=clo)
+
+    out = s.unstick()
+
+    assert out["bridge_reachable"] is False
+    assert out["cleared"] == []
+    assert "Claude Bridge" in out["note"]
+
+
+def test_unstick_says_a_dialog_may_be_waiting_when_nothing_was_stranded():
+    """If nothing was stuck, the honest answer is that a human must look."""
+    clo = FakeClo()
+    clo.surface["utility_api"] = [
+        f for f in clo.surface["utility_api"] if f != "DeleteProgressBar"
+    ]
+    s = Session(client=clo)
+
+    out = s.unstick()
+
+    assert "DeleteProgressBar" not in out["cleared"]
+    assert "modal dialog" in out["note"]

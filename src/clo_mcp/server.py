@@ -238,6 +238,21 @@ def clo_checkpoint(label: str = "") -> Any:
 
 
 @mcp.tool()
+def clo_unstick() -> Any:
+    """Unfreeze CLO when its window has stopped painting or taking input.
+
+    CLO leaves a progress bar up when one of its own long operations fails
+    part-way, which looks identical to a crash while the process underneath
+    is fine. This takes it down and repaints the windows.
+
+    Harmless when nothing is wrong, so try it before restarting CLO. If it
+    reports nothing was stranded and CLO is still unresponsive, a modal
+    dialog is waiting for a human -- no API can read one.
+    """
+    return _guard(session.unstick)
+
+
+@mcp.tool()
 def clo_restore(path: str) -> Any:
     """Reopen a checkpoint, replacing whatever is currently open.
 

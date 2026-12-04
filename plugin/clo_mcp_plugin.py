@@ -220,8 +220,10 @@ def op_call(params):
         )
     if fn_name in DIALOG_CALLS:
         raise ValueError(
-            "%s opens a modal dialog, which stops CLO servicing the bridge. "
-            "Use %s instead." % (fn_name, DIALOG_CALLS[fn_name])
+            "%s opens a modal dialog. The bridge keeps answering, but this "
+            "call will not return until a human dismisses it, and nobody may "
+            "be watching. Use %s instead."
+            % (fn_name, DIALOG_CALLS[fn_name])
         )
     mods = _modules()
     if module_name not in mods:
@@ -232,6 +234,52 @@ def op_call(params):
             "%s.%s does not exist in this build" % (module_name, fn_name)
         )
     return _jsonable(fn(*args))
+
+
+def _clear_progress_bar():
+    """Force-remove a progress bar CLO left behind.
+
+    CLO raises a progress bar for its own long operations and does not
+    always take it down again when one fails part-way. What is left looks
+    exactly like a freeze: the window will not paint and will not take
+    input, while the event loop underneath is perfectly healthy and the
+    bridge answers normally.
+
+    DeleteProgressBar requires bForce, the same arity trap as ExportZPrjW,
+    so calling it bare raises TypeError and the cleanup silently never
+    happens. Pass it explicitly.
+
+    Never raises -- it runs on cleanup paths where the real error is the
+    one worth reporting.
+    """
+    done = []
+    try:
+        utility = __import__("utility_api")
+    except Exception:
+        return done
+    for fn_name, args in (
+        ("DeleteProgressBar", (True,)),
+        ("Refresh3DWindow", ()),
+        ("UpdatePropertyWindow", ()),
+    ):
+        fn = getattr(utility, fn_name, None)
+        if fn is None or not callable(fn):
+            continue
+        try:
+            fn(*args)
+            done.append(fn_name)
+        except Exception:
+            pass
+    return done
+
+
+def op_unstick(params):
+    """Clear anything that makes CLO look frozen, and repaint it.
+
+    The escape hatch for the state above. Safe to call at any time and
+    safe to call when nothing is wrong.
+    """
+    return {"cleared": _clear_progress_bar()}
 
 
 def op_batch(params):
@@ -340,6 +388,7 @@ OPS = {
     "batch": op_batch,
     "move_points": op_move_points,
     "exec": op_exec,
+    "unstick": op_unstick,
     "shutdown": op_shutdown,
 }
 
@@ -682,11 +731,16 @@ class Bridge(object):
             self.served += 1
             self._reply(conn, {"id": request_id, "ok": True, "result": result})
         except Exception as exc:
+            # An op that failed part-way may have left a CLO progress bar
+            # on screen, which presents as a frozen window. Take it down
+            # before reporting, so one failed call cannot strand the UI.
+            cleared = _clear_progress_bar()
             self._reply(conn, {
                 "id": request_id,
                 "ok": False,
                 "error": "%s: %s" % (type(exc).__name__, exc),
                 "traceback": traceback.format_exc(limit=8),
+                "cleared": cleared or None,
             })
 
     def _reply(self, conn, payload):

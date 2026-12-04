@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "clo-mcp",
   "display_name": "CLO 3D",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Describe a garment fit problem in words and have the pattern edited in CLO 3D.",
   "long_description": "Connects Claude to CLO 3D so you can say what is wrong with a fit -- \"the legs are too wide below the knee\" -- and have the pattern pieces measured, edited and re-simulated.\n\nEvery edit is checked before it touches your file. It will refuse a change that would leave a seam unable to close, turn a piece inside out, or take out more width than a piece has. It saves a restore point first, and after editing it re-measures the geometry to confirm the change actually landed, because CLO often reports success without doing anything.\n\nRequires CLO 3D on Windows or macOS with your own licence, and a one-time plug-in registration inside CLO. Ask Claude to \"set up the CLO bridge\" after installing and it will walk you through it.",
   "author": {
