@@ -283,3 +283,44 @@ def test_genuinely_exhausted_width_is_still_blocked():
 
     assert [v for v in found if v.kind == "width_exhausted"], (
         "a panel narrowed to nothing must still be caught")
+
+
+# ---------------------------------------------------------------------------
+# A whole panel reported slightly over
+# ---------------------------------------------------------------------------
+
+def _square_scene(offset=(0.0, 0.0), nudge=None):
+    from clo_mcp.models import Piece
+    pts = [Pt(0, 0), Pt(200, 0), Pt(200, 400), Pt(0, 400)]
+    moved = [Pt(-30, 0), Pt(230, 0), Pt(200, 400), Pt(0, 400)]
+    plan = EditPlan(intent="widen", moves=[
+        PointMove(0, 0, pts[0], moved[0]), PointMove(0, 1, pts[1], moved[1])])
+    landed = [Pt(p.x + offset[0], p.y + offset[1]) for p in moved]
+    if nudge:
+        i, dx = nudge
+        landed[i] = Pt(landed[i].x + dx, landed[i].y)
+    before = scene_of(Piece(index=0, name="p", outline=pts, lines=[]))
+    after = scene_of(Piece(index=0, name="p", outline=landed, lines=[]))
+    return before, after, plan
+
+
+def test_a_uniform_shift_of_the_whole_panel_is_not_a_failed_edit():
+    """CLO reports points relative to the piece's bounding box, and the box
+    follows curved edges. A correct edit to the trouser back came back with
+    every point 1.68mm over, and was reported as not applied."""
+    before, after, plan = _square_scene(offset=(1.68, 0.0))
+
+    assert not blocking(verify_applied(before, after, plan))
+
+
+def test_one_misplaced_point_is_still_caught_inside_a_shifted_panel():
+    before, after, plan = _square_scene(offset=(1.68, 0.0), nudge=(1, 25.0))
+
+    found = blocking(verify_applied(before, after, plan))
+    assert any(v.kind == "move_not_applied" for v in found)
+
+
+def test_an_edit_that_did_nothing_is_still_caught():
+    before, _, plan = _square_scene()
+
+    assert blocking(verify_applied(before, before, plan))

@@ -243,3 +243,114 @@ def test_the_two_notch_points_end_up_on_the_same_side():
 
     assert sides[7] == sides[8] == sides[9], (
         "points 7, 8 and 9 are one dart's notches and must move together")
+
+
+# ---------------------------------------------------------------------------
+# Which way up a piece is
+#
+# CLO's women's trouser block stores the waist at y = 0 and the hem at
+# y = 983. The rise change assumed the reverse, so "rise -60" shortened the
+# legs by 60mm and left the rise exactly as it was. Total height changed
+# either way, which was all that got checked.
+# ---------------------------------------------------------------------------
+
+# Outline of the same block's front (left), as reported. Waist at y ~ 0-16,
+# crotch point at (0, 269.5), knee notch at (56.2, 612.3), hem at y ~ 983.
+REAL_TROUSER_FRONT = [
+    (287.3, 0.0), (306.5, 283.5), (254.9, 982.9), (187.8, 981.6),
+    (161.4, 981.6), (83.5, 983.1), (56.2, 612.3), (0.0, 269.5),
+    (54.3, 174.3), (64.4, 16.3), (128.0, 15.5), (137.6, 15.3),
+    (147.1, 15.1), (189.1, 11.7), (198.6, 11.8), (208.1, 11.9),
+]
+
+
+def _real_front():
+    from clo_mcp.geometry import Pt
+    from clo_mcp.models import Piece
+    return Piece(index=0, name="front", semantic_label="pants_front_left",
+                 outline=[Pt(x, y) for x, y in REAL_TROUSER_FRONT], lines=[])
+
+
+def test_the_waist_is_found_on_a_block_stored_waist_at_zero():
+    from clo_mcp.planner import waist_side
+
+    assert waist_side(_real_front(), 269.5, 0.0) == "below"
+    assert waist_side(_real_front(), 269.5) == "below", (
+        "with no waist height given, the shorter side of the crotch is the rise")
+    assert waist_side(_real_back(), 302.0) == "below"
+
+
+def test_the_waist_is_found_on_a_block_stored_the_usual_way_up():
+    from clo_mcp.geometry import Pt
+    from clo_mcp.models import Piece
+    from clo_mcp.planner import waist_side
+
+    flipped = Piece(index=0, name="front",
+                    outline=[Pt(x, 983.1 - y) for x, y in REAL_TROUSER_FRONT], lines=[])
+    assert waist_side(flipped, 983.1 - 269.5) == "above"
+
+
+def test_a_rise_change_moves_the_rise_and_not_the_leg():
+    from clo_mcp.planner import plan_vertical_change, waist_side
+
+    piece = _real_front()
+    plan = plan_vertical_change(piece, -60.0, pivot_y=269.5,
+                                region=waist_side(piece, 269.5, 0.0))
+    moved = {m.point_index: m for m in plan.moves}
+
+    assert moved, "a rise change must move something"
+    assert all(m.before.y < 269.5 for m in moved.values()), (
+        "only points between the waist and the crotch belong to the rise")
+    for hem_or_knee in (2, 3, 4, 5, 6):
+        assert hem_or_knee not in moved, "the leg must not change length"
+    # The waist comes 60mm closer to the crotch.
+    assert abs((moved[0].after.y - moved[0].before.y) - 60.0) < 0.5
+
+
+def test_the_inseam_is_on_opposite_sides_of_front_and_back():
+    from clo_mcp.planner import inseam_side
+
+    assert inseam_side(_real_front(), 269.5, 0.0) == "left"
+    assert inseam_side(_real_back(), 302.0, 0.0) == "right"
+
+
+def test_a_twist_slides_the_hem_and_leaves_the_crotch_alone():
+    from clo_mcp.planner import plan_twist
+
+    plan = plan_twist(_real_front(), 20.0, crotch_y=269.5, waist_y=0.0)
+    moved = {m.point_index: m for m in plan.moves}
+
+    assert 7 not in moved, "the crotch point is where the twist starts from"
+    assert all(i not in moved for i in (0, 9, 10, 11, 12, 13, 14, 15)), "the waist does not move"
+    for hem in (2, 3, 4, 5):
+        assert abs((moved[hem].after.x - moved[hem].before.x) + 20.0) < 0.2
+    knee = moved[6]
+    assert -20.0 < knee.after.x - knee.before.x < 0.0, "the knee moves part of the way"
+    assert all(abs(m.after.y - m.before.y) < 1e-6 for m in moved.values())
+
+
+def test_a_twist_keeps_the_hem_the_same_width():
+    from clo_mcp.planner import plan_twist
+
+    for piece, crotch, back in ((_real_front(), 269.5, False), (_real_back(), 302.0, True)):
+        plan = plan_twist(piece, 20.0, crotch_y=crotch, waist_y=0.0, is_back=back)
+        after = {m.point_index: m.after for m in plan.moves}
+        hem_y = max(p.y for p in piece.outline)
+        hem = [i for i, p in enumerate(piece.outline) if abs(p.y - hem_y) < 3.0]
+        was = max(piece.outline[i].x for i in hem) - min(piece.outline[i].x for i in hem)
+        now = max(after[i].x for i in hem) - min(after[i].x for i in hem)
+        assert abs(was - now) < 0.5
+
+
+def test_front_and_back_twist_the_same_way_round_the_leg():
+    """The front slides toward its inseam and the back toward its outseam.
+    On this block the inseams are on opposite sides of the two panels, so
+    both slide the same way on the page -- which is what moves both seams
+    in the same direction round the leg."""
+    from clo_mcp.planner import plan_twist
+
+    front = plan_twist(_real_front(), 20.0, crotch_y=269.5, waist_y=0.0)
+    back = plan_twist(_real_back(), 20.0, crotch_y=302.0, waist_y=0.0, is_back=True)
+
+    assert all(m.after.x < m.before.x for m in front.moves)
+    assert all(m.after.x < m.before.x for m in back.moves)

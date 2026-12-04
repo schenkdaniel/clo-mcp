@@ -143,6 +143,7 @@ def clo_plan_garment_change(
     waist_y: float | None = None,
     crotch_y: float | None = None,
     knee_y: float | None = None,
+    twist_mm: float = 0.0,
 ) -> Any:
     """Several fit changes at once, as one checked plan. Changes nothing yet.
 
@@ -158,6 +159,16 @@ def clo_plan_garment_change(
       which no single taper can express. Needs waist_y, crotch_y and knee_y.
     - rise_delta_mm: negative for a lower rise. Needs crotch_y.
     - length_delta_mm: positive to lengthen the leg. Needs knee_y or crotch_y.
+    - twist_mm: a twisted-seam leg. The hem slides sideways by this much and
+      the crotch stays put, so the outseam spirals toward the front. 15-25 is
+      slight. Needs crotch_y.
+
+    Pass waist_y whenever you can. Some blocks store the waist at y = 0 and
+    the hem at the top of the range, and the rise, length and twist all need
+    to know which way up the piece is.
+
+    These edits move outline points only. Darts, pocket marks and other
+    internal lines stay where they are, so check them afterwards.
 
     Get the heights from clo_measure first: the waist is the top of the piece,
     the crotch is where the inseam starts, the knee is about halfway down.
@@ -170,7 +181,7 @@ def clo_plan_garment_change(
         width_delta_mm=width_delta_mm, silhouette=silhouette,
         silhouette_delta_mm=silhouette_delta_mm, rise_delta_mm=rise_delta_mm,
         length_delta_mm=length_delta_mm, waist_y=waist_y, crotch_y=crotch_y,
-        knee_y=knee_y,
+        knee_y=knee_y, twist_mm=twist_mm,
     )
 
 
@@ -266,6 +277,33 @@ def clo_timer_health() -> Any:
     looks healthy in that state, so this is the check that tells them apart.
     """
     return _guard(session.timer_health)
+
+
+@mcp.tool()
+def clo_set_fabric(name: str, pieces: list[int] | None = None) -> Any:
+    """Put one of CLO's bundled fabrics on the garment.
+
+    name is part of a fabric's file name -- "denim", "jersey", "leather".
+    With no pieces listed it goes on every piece. A name that matches nothing
+    comes back with the fabrics this install actually has.
+    """
+    return _guard(session.set_fabric, name, pieces)
+
+
+@mcp.tool()
+def clo_add_internal_shape(piece: int, points: list[list[float]],
+                           closed: bool = False) -> Any:
+    """Draw an internal line or shape on a piece: a pocket outline, a
+    pocket opening, a placement mark.
+
+    points are [x, y] pairs in the piece's own coordinates, as clo_scene and
+    clo_measure report them. On a mirrored pair CLO draws the same shape on
+    the twin, so add it to one panel only.
+
+    This is a drawn line, not a sewn pocket. It is read back after creation
+    and the reply says whether it landed where asked.
+    """
+    return _guard(session.add_internal_shape, piece, points, closed)
 
 
 @mcp.tool()

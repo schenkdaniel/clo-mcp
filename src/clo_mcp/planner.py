@@ -353,6 +353,104 @@ def plan_vertical_change(
     return plan
 
 
+def waist_side(piece: Piece, crotch_y: float, waist_y: float | None = None) -> str:
+    """Whether the waist lies ``above`` (greater y) or ``below`` the crotch.
+
+    It cannot be assumed. CLO's women's trouser block stores the waist at
+    y = 0 with the hem at y = 983, the reverse of what the first version of
+    the rise change took for granted -- so "rise -60" scaled everything on
+    the other side of the crotch and shortened the legs by 60mm, leaving
+    the rise exactly as it was. Total height changed either way, which is
+    all that was being checked.
+
+    With no waist height given, the waist is the shorter side of the crotch:
+    a rise is a few hundred millimetres and a leg is most of a metre.
+    """
+    if waist_y is not None and abs(waist_y - crotch_y) > EPS:
+        return "above" if waist_y > crotch_y else "below"
+    _, min_y, _, max_y = bbox(piece.outline)
+    return "above" if (max_y - crotch_y) < (crotch_y - min_y) else "below"
+
+
+def inseam_side(piece: Piece, crotch_y: float, waist_y: float | None = None) -> str:
+    """Which side of a leg panel, ``left`` or ``right``, carries the inseam.
+
+    Both sides are widest near the crotch -- one at the crotch point, the
+    other at the hip -- so the extreme alone does not tell them apart. What
+    does is how far the waist edge sits in from that extreme: the side seam
+    runs almost straight up to the waist, while the crotch curve hooks well
+    inward before it gets there.
+    """
+    side = waist_side(piece, crotch_y, waist_y)
+    _, min_y, _, max_y = bbox(piece.outline)
+    waist = max_y if side == "above" else min_y
+    band = max(abs(waist - crotch_y) * 0.12, 1.0)
+    waist_pts = [pt for pt in piece.outline if abs(pt.y - waist) <= band]
+    if len(waist_pts) < 2:
+        raise ValueError(
+            f"piece {piece.index} has no recognisable waist edge near "
+            f"y={waist:.0f}, so its inseam side cannot be found")
+    min_x, _, max_x, _ = bbox(piece.outline)
+    left_hook = min(pt.x for pt in waist_pts) - min_x
+    right_hook = max_x - max(pt.x for pt in waist_pts)
+    return "left" if left_hook > right_hook else "right"
+
+
+def plan_twist(
+    piece: Piece,
+    twist_mm: float,
+    *,
+    crotch_y: float,
+    waist_y: float | None = None,
+    is_back: bool = False,
+    intent: str = "",
+) -> EditPlan:
+    """Shear a leg panel below the crotch so its seams spiral round the leg.
+
+    A twisted-seam jean has the outseam drifting toward the front as it
+    goes down. On the flat pattern that is a shear: nothing moves at the
+    crotch, the hem slides sideways by ``twist_mm``, and everything between
+    moves in proportion. The front panel slides toward its inseam -- giving
+    width away at the outseam and taking it at the inseam -- and the back
+    panel slides toward its outseam, so the two seams move the same way
+    round the leg and both panels keep their widths.
+
+    The two sides of each seam no longer change length by quite the same
+    amount; that small difference is what makes the leg twist when sewn.
+    """
+    if len(piece.outline) < 3:
+        raise ValueError(f"piece {piece.index} has too few points to edit")
+    side = waist_side(piece, crotch_y, waist_y)
+    _, min_y, _, max_y = bbox(piece.outline)
+    hem = min_y if side == "above" else max_y
+    span = abs(hem - crotch_y)
+    if span <= EPS:
+        raise ValueError(f"piece {piece.index} has no leg below the crotch to twist")
+
+    toward_inseam = not is_back
+    inseam = inseam_side(piece, crotch_y, waist_y)
+    go_left = (inseam == "left") == toward_inseam
+    direction = -1.0 if go_left else 1.0
+
+    moves: list[PointMove] = []
+    for i, pt in enumerate(piece.outline):
+        below = (pt.y < crotch_y - EPS) if side == "above" else (pt.y > crotch_y + EPS)
+        if not below:
+            continue
+        share = abs(pt.y - crotch_y) / span
+        dx = direction * twist_mm * share
+        if abs(dx) < EPS:
+            continue
+        moves.append(PointMove(piece.index, i, pt, Pt(pt.x + dx, pt.y)))
+
+    plan = EditPlan(
+        intent=intent or f"twist piece {piece.index} by {twist_mm:+.1f} mm at the hem",
+        moves=moves,
+    )
+    plan.expected["twist_mm"] = twist_mm
+    return plan
+
+
 def merge_plans(plans: Sequence[EditPlan], intent: str) -> EditPlan:
     """Combine per-piece plans into one atomic edit.
 

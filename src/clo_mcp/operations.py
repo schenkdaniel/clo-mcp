@@ -424,6 +424,105 @@ class Session:
                      "CLO is frozen while it runs"),
         }
 
+    def fabrics(self) -> list[dict[str, str]]:
+        """The fabric files this CLO install ships with."""
+        root = self.client.call("utility_api", "GetCLOAssetFolderPath", True)
+        base = Path(str(root)) if root else None
+        if base is None or not base.exists():
+            return []
+        return [{"name": f.stem, "path": str(f)} for f in sorted(base.rglob("*.zfab"))]
+
+    def set_fabric(self, name: str, pieces: Sequence[int] | None = None) -> dict[str, Any]:
+        """Add a bundled fabric and assign it to pieces."""
+        available = self.fabrics()
+        wanted = name.strip().lower()
+        matches = [f for f in available if wanted and wanted in f["name"].lower()]
+        if not matches:
+            return {"assigned": False,
+                    "error": f"no bundled fabric matches {name!r}",
+                    "available": [f["name"] for f in available]}
+        chosen = matches[0]
+        index = self.client.call("fabric_api", "AddFabricW", chosen["path"])
+        count = int(self.client.call("pattern_api", "GetPatternCount"))
+        targets = list(pieces) if pieces else list(range(count))
+        done, failed = [], []
+        for piece in targets:
+            # AssignFabricToPattern(_fabricIndex, _patternIndex, _assignOption).
+            # Option 1 is the one that took effect on CLO 2026.2.180; 0
+            # returned false there.
+            ok = False
+            for option in (1, 0, 2):
+                try:
+                    ok = bool(self.client.call(
+                        "fabric_api", "AssignFabricToPattern", index, piece, option))
+                except BridgeError:
+                    ok = False
+                if ok:
+                    break
+            (done if ok else failed).append(piece)
+        out: dict[str, Any] = {"assigned": bool(done) and not failed,
+                               "fabric": chosen["name"], "pieces": done}
+        if failed:
+            out["failed_pieces"] = failed
+        if len(matches) > 1:
+            out["other_matches"] = [f["name"] for f in matches[1:]]
+        return out
+
+    def _internal_shape_count(self, piece: int) -> int:
+        n = 0
+        while n < 200:
+            try:
+                pts = self.client.call(
+                    "pattern_api", "GetPatternInternalShapePoints", piece, n)
+            except BridgeError:
+                break
+            if not pts:
+                break
+            n += 1
+        return n
+
+    def add_internal_shape(self, piece: int, points: Sequence[Sequence[float]],
+                           closed: bool = False) -> dict[str, Any]:
+        """Draw an internal line or shape, given in the piece's own frame.
+
+        CreateInternalShapeWithPoints works in the 2D window's world frame,
+        like MovePatternPoint. Fed piece-relative numbers it draws the shape
+        hundreds of millimetres away from the piece -- which then drags the
+        piece's reported bounding box out to include it. So convert first,
+        and read the result back.
+        """
+        if len(points) < 2:
+            raise ValueError("an internal shape needs at least two points")
+        scene = self._scene([piece])
+        target = scene.by_index(piece)
+        xo = target.x_offset()
+        if xo is None:
+            raise ValueError(
+                f"cannot tell where piece {piece} sits in the 2D window, so "
+                "a shape drawn on it would land in the wrong place")
+        flip = target.y_flip_constant()
+        world = [[float(x) + xo, (float(y) if flip is None else flip - float(y)), 0]
+                 for x, y in points]
+        before = self._internal_shape_count(piece)
+        self.client.call("pattern_api", "CreateInternalShapeWithPoints",
+                         piece, world, bool(closed))
+        after = self._internal_shape_count(piece)
+        if after <= before:
+            return {"created": False,
+                    "error": "CLO accepted the call but no new internal shape exists"}
+        got = self.client.call(
+            "pattern_api", "GetPatternInternalShapePoints", piece, after - 1)
+        back = [[round(float(q[0]), 2), round(float(q[1]), 2)] for q in got]
+        landed = len(back) == len(points) and all(
+            abs(b[0] - float(w[0])) <= 1.0 and abs(b[1] - float(w[1])) <= 1.0
+            for b, w in zip(back, points))
+        out: dict[str, Any] = {"created": True, "landed_where_asked": landed,
+                               "read_back": back, "shape_index": after - 1}
+        if not landed:
+            out["warning"] = ("the shape exists but not where it was asked for; "
+                              "restore the last checkpoint rather than leaving it")
+        return out
+
     def unstick(self) -> dict[str, Any]:
         """Clear whatever is making CLO look frozen, and repaint it.
 
@@ -974,6 +1073,7 @@ class Session:
         waist_y: float | None = None,
         crotch_y: float | None = None,
         knee_y: float | None = None,
+        twist_mm: float = 0.0,
     ) -> dict[str, Any]:
         """Several fit changes at once, composed into one checked plan.
 
@@ -986,13 +1086,16 @@ class Session:
         Pass every panel wrapping the same tube, so both get identical
         treatment and the seams between them stay matched.
         """
-        from .planner import compose, plan_vertical_change, silhouette_profile
+        from .planner import (
+            compose, plan_twist, plan_vertical_change, silhouette_profile,
+            waist_side,
+        )
 
         self.caps().require("read_pieces", "edit_points")
         if not pieces:
             raise ValueError("name at least one piece")
         wants = [width_delta_mm, silhouette_delta_mm, rise_delta_mm,
-                 length_delta_mm]
+                 length_delta_mm, twist_mm]
         if not any(wants) and silhouette is None:
             raise ValueError("no change asked for")
 
@@ -1014,9 +1117,15 @@ class Session:
                     "crotch is where the inseam starts and the knee is about "
                     "halfway down the leg."
                 )
+            # The hem is wherever the waist is not. Defaulting it to zero put
+            # it on top of the waist for a block stored waist-at-zero.
+            first = scene.by_index(pieces[0])
+            ys = [pt.y for pt in first.outline]
+            hem_y = (min(ys) if waist_side(first, float(crotch_y), float(waist_y)) == "above"
+                     else max(ys))
             profile = silhouette_profile(
                 silhouette, waist_y=float(waist_y), crotch_y=float(crotch_y),
-                knee_y=float(knee_y))
+                knee_y=float(knee_y), hem_y=hem_y)
             if not sil_per_panel:
                 raise ValueError(
                     "silhouette_delta_mm says how much width the silhouette "
@@ -1040,10 +1149,14 @@ class Session:
                         "a rise change needs crotch_y: the height the rise is "
                         "measured above. Get it from clo_measure."
                     )
+                # Which side of the crotch the waist is on is read from the
+                # piece, not assumed: getting it wrong changes the leg
+                # length instead and leaves the rise untouched.
                 steps.append(
                     lambda sc, i=idx: plan_vertical_change(
                         sc.by_index(i), rise_delta_mm,
-                        pivot_y=float(crotch_y), region="above"))
+                        pivot_y=float(crotch_y),
+                        region=waist_side(sc.by_index(i), float(crotch_y), waist_y)))
         for idx in pieces:
             if length_delta_mm:
                 pivot = knee_y if knee_y is not None else crotch_y
@@ -1054,8 +1167,20 @@ class Session:
                     )
                 steps.append(
                     lambda sc, i=idx, pv=float(pivot): plan_vertical_change(
-                        sc.by_index(i), length_delta_mm,
-                        pivot_y=pv, region="below"))
+                        sc.by_index(i), length_delta_mm, pivot_y=pv,
+                        region=("below" if waist_side(sc.by_index(i), pv, waist_y) == "above"
+                                else "above")))
+        for idx in pieces:
+            if twist_mm:
+                if crotch_y is None:
+                    raise ValueError(
+                        "a twist needs crotch_y: the height it starts from")
+                steps.append(
+                    lambda sc, i=idx: plan_twist(
+                        sc.by_index(i), twist_mm, crotch_y=float(crotch_y),
+                        waist_y=waist_y,
+                        is_back="back" in (sc.by_index(i).semantic_label
+                                           + sc.by_index(i).body_region).lower()))
 
         described = ", ".join(
             part for part in (
@@ -1064,6 +1189,7 @@ class Session:
                 if profile is not None else "",
                 f"rise {rise_delta_mm:+.0f} mm" if rise_delta_mm else "",
                 f"length {length_delta_mm:+.0f} mm" if length_delta_mm else "",
+                f"twist {twist_mm:+.0f} mm" if twist_mm else "",
             ) if part
         )
         plan = compose(scene, steps, intent=described)

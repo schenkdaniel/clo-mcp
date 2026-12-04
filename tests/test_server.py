@@ -29,6 +29,8 @@ EXPECTED_TOOLS = {
     "clo_checkpoint", "clo_load_avatar",
     "clo_avatars",
     "clo_timer_health",
+    "clo_set_fabric",
+    "clo_add_internal_shape",
     "clo_unstick",
     "clo_restore", "clo_simulate", "clo_look",
     "clo_api_search", "clo_run_python",

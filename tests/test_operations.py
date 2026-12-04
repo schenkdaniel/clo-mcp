@@ -29,6 +29,7 @@ V11_SURFACE = {
         "GetPatternPieceFabricIndex", "GetSeamlinePairGroupListInPattern",
         "SetPatternPointsGradingPositionOffsets",
         "GetPatternGroupsBySeamlineConnectivity",
+        "GetPatternInternalShapePoints", "CreateInternalShapeWithPoints",
     ],
     "export_api": ["ExportZPrjW", "ExportThumbnail3D", "ExportThumbnail2D"],
     "import_api": ["ImportFileW"],
@@ -36,6 +37,7 @@ V11_SURFACE = {
                     "CheckZPRJForUnsavedChanges", "DeleteProgressBar",
                     "Refresh3DWindow", "UpdatePropertyWindow",
                     "GetCLOAssetFolderPath"],
+    "fabric_api": ["AddFabricW", "AssignFabricToPattern"],
 }
 
 
@@ -63,6 +65,9 @@ class FakeClo(BridgeClient):
         self.y_flip = None
         self.renormalise = True
         self.world_x = {}      # piece index -> where it sits in the 2D window
+        self.fabrics = []
+        self.piece_fabric = {}
+        self.internal = {}
         self._frames = {}
         self.avatar_loaded = None
         # A healthy bridge by default: a real OS timer, ticking on its own.
@@ -225,6 +230,30 @@ class FakeClo(BridgeClient):
             return None
         if fn == "GetCLOAssetFolderPath":
             return self.asset_root or ""
+        if fn == "AddFabricW":
+            if not os.path.exists(args[0]):
+                raise RuntimeError("no fabric file at %s" % args[0])
+            self.fabrics.append(args[0])
+            return len(self.fabrics) - 1
+        if fn == "AssignFabricToPattern":
+            # Real signature: (_fabricIndex, _patternIndex, _assignOption).
+            # Only option 1 took effect on CLO 2026.2.180.
+            if len(args) != 3:
+                raise TypeError("AssignFabricToPattern(): incompatible function arguments")
+            if args[2] != 1:
+                return False
+            self.piece_fabric[int(args[1])] = int(args[0])
+            return True
+        if fn == "GetPatternInternalShapePoints":
+            shapes = self.internal.get(int(args[0]), [])
+            k = int(args[1])
+            return [list(q) for q in shapes[k]] if k < len(shapes) else []
+        if fn == "CreateInternalShapeWithPoints":
+            # World coordinates in, like MovePatternPoint.
+            pi = int(args[0])
+            self.internal.setdefault(pi, []).append(
+                [list(self._to_reported(pi, float(x), float(y))) for x, y, _ in args[1]])
+            return 0
         if fn == "CheckZPRJForUnsavedChanges":
             return self.dirty
         if fn == "SetZoomView":
@@ -1641,3 +1670,71 @@ def test_seams_still_measure_on_a_piece_away_from_the_origin():
         piece.line_length_now(ln.index) > 0 for ln in piece.lines)
     for ln in piece.lines:
         assert abs(piece.line_length_now(ln.index) - ln.length) < 1.0
+
+
+# ---------------------------------------------------------------------------
+# Fabric and internal shapes
+# ---------------------------------------------------------------------------
+
+def _fake_fabrics(tmp_path):
+    d = tmp_path / "Fabric"
+    d.mkdir(parents=True)
+    for n in ("V2_Woven_Denim_1", "V2_Knit_Jersey_1"):
+        (d / (n + ".zfab")).write_bytes(b"fake fabric")
+    return tmp_path
+
+
+def test_a_bundled_fabric_goes_on_every_piece(tmp_path):
+    clo = FakeClo()
+    clo.asset_root = str(_fake_fabrics(tmp_path))
+
+    out = Session(client=clo).set_fabric("denim")
+
+    assert out["assigned"] is True
+    assert out["fabric"] == "V2_Woven_Denim_1"
+    assert set(clo.piece_fabric) == {0, 1}
+
+
+def test_a_fabric_can_go_on_chosen_pieces_only(tmp_path):
+    clo = FakeClo()
+    clo.asset_root = str(_fake_fabrics(tmp_path))
+
+    Session(client=clo).set_fabric("denim", [1])
+
+    assert set(clo.piece_fabric) == {1}
+
+
+def test_an_unknown_fabric_lists_what_the_install_has(tmp_path):
+    clo = FakeClo()
+    clo.asset_root = str(_fake_fabrics(tmp_path))
+
+    out = Session(client=clo).set_fabric("tweed")
+
+    assert out["assigned"] is False
+    assert "V2_Woven_Denim_1" in out["available"]
+
+
+def test_an_internal_shape_lands_where_asked_on_a_piece_away_from_the_origin():
+    """Fed piece-relative numbers, CLO drew the first pocket 220mm off the
+    panel. The shape has to be converted to the world frame first."""
+    clo = FakeClo()
+    clo.y_flip = 1037.11
+    clo.world_x = {0: 369.62}
+    pocket = [[150.0, 185.0], [290.0, 185.0], [290.0, 310.0], [220.0, 335.0], [150.0, 310.0]]
+
+    out = Session(client=clo).add_internal_shape(0, pocket, closed=True)
+
+    assert out["created"] is True
+    assert out["landed_where_asked"] is True
+    assert out["read_back"] == [[float(x), float(y)] for x, y in pocket]
+
+
+def test_an_internal_shape_that_did_not_appear_is_reported():
+    clo = FakeClo()
+    clo.y_flip = 1037.11
+    real = clo._dispatch
+    clo._dispatch = lambda m, f, a: 0 if f == "CreateInternalShapeWithPoints" else real(m, f, a)
+
+    out = Session(client=clo).add_internal_shape(0, [[10.0, 10.0], [50.0, 50.0]])
+
+    assert out["created"] is False

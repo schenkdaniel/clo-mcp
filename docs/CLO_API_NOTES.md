@@ -390,3 +390,48 @@ mirror each other's moves.
 The lesson is in how long this took. Three patches were written against
 three wrong explanations, each fitted to the last failure. One call that
 moved one point and diffed the whole outline gave the answer immediately.
+
+## Which way up a block is stored
+
+CLO's women's trouser block stores the waist at y = 0 and the hem at
+y = 983 in the reported frame. The rise change assumed the waist was at the
+top of the range, scaled everything "above" the crotch, and so shortened
+the legs by 60mm while leaving the rise at exactly 268mm. It was verified
+by checking the piece's total height, which changes either way.
+
+`planner.waist_side` now reads the orientation from the piece: from
+`waist_y` when it is given, otherwise from which side of the crotch is
+shorter. Rise, leg length, the silhouette's hem and the twist all use it.
+Check a rise change by measuring waist-to-crotch, not total height.
+
+## Internal lines do not follow outline edits
+
+`MovePatternPoint` moves outline points. Darts, pocket marks and every
+other internal line stay where they are in the world frame. After widening
+a panel, each dart on the trouser block met the waist about 11mm from its
+notches. There is no call that moves or deletes an existing internal line
+(`CreateInternalShapeWithPoints` only adds), so for now the garment tools
+say so in their descriptions and the caller has to check.
+
+This is also why a rise cannot be lowered by cutting the waist edge down
+on this block: the darts would be left sticking out above the new edge.
+Raising the crotch toward the waist shortens the rise without touching
+them, at the cost of keeping natural-waist shaping on a hip-level waist.
+
+## Creating internal shapes, and assigning fabric
+
+`CreateInternalShapeWithPoints(piece, [(x, y, vertexType), ...], closed)`
+takes world coordinates, like `MovePatternPoint`. Fed piece-relative
+numbers it draws the shape away from the piece, and the piece's reported
+bounding box then stretches to include it. `GetPatternInternalShapePoints`
+reads back in the reported frame. On a linked pair the shape is mirrored
+onto the twin automatically.
+
+`fabric_api.AddFabricW(path)` returns the new fabric's index.
+`AssignFabricToPattern(fabricIndex, patternIndex, assignOption)` returned
+false with option 0 and true with option 1. Fabric indices are not stable
+across a save and reload: unused fabrics are dropped and the rest renumber.
+
+`utility_api.GetAvatarMeasurements(0)` gives named body measurements
+(waist, high hip, low hip, crotch height and so on), which is what makes it
+possible to size a waistband for where it will actually sit.

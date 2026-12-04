@@ -634,6 +634,34 @@ def verify_applied(
     the same amount -- the shape is right and the origin moved under it.
     """
     origin_shift = origin_shift or {}
+
+    # Reported coordinates are relative to the piece's bounding box, and
+    # that box follows curved edges, not just corner points. So a correct
+    # edit can come back with every point of a panel off by the same small
+    # amount -- 1.68mm on the trouser back -- because a curve now bulges
+    # slightly further than it did. That is the box moving, not the shape.
+    # Measure the shift each piece has in common, across all of its points,
+    # and judge each point against that rather than against zero. Using
+    # every point keeps one genuinely misplaced point from hiding itself.
+    planned: dict[int, dict[int, Pt]] = {}
+    for m in plan.moves:
+        planned.setdefault(m.piece_index, {})[m.point_index] = m.after
+    common: dict[int, tuple[float, float]] = {}
+    for piece_index, targets in planned.items():
+        try:
+            was, now = before.by_index(piece_index), after.by_index(piece_index)
+        except KeyError:
+            continue
+        if len(was.outline) != len(now.outline) or not now.outline:
+            continue
+        sx, sy = origin_shift.get(piece_index, (0.0, 0.0))
+        rx, ry = [], []
+        for i, landed_pt in enumerate(now.outline):
+            want = targets.get(i, was.outline[i])
+            rx.append(landed_pt.x - (want.x - sx))
+            ry.append(landed_pt.y - (want.y - sy))
+        rx.sort(); ry.sort()
+        common[piece_index] = (rx[len(rx) // 2], ry[len(ry) // 2])
     out: list[Violation] = []
     moved_any = False
     for m in plan.moves:
@@ -662,7 +690,8 @@ def verify_applied(
             continue
         landed = piece.outline[m.point_index]
         dx, dy = origin_shift.get(m.piece_index, (0.0, 0.0))
-        expected = Pt(m.after.x - dx, m.after.y - dy)
+        cx, cy = common.get(m.piece_index, (0.0, 0.0))
+        expected = Pt(m.after.x - dx + cx, m.after.y - dy + cy)
         err = dist(landed, expected)
         if err > tol_mm:
             out.append(
