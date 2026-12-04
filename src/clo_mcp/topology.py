@@ -620,12 +620,20 @@ def verify_applied(
     after: Scene,
     plan: EditPlan,
     tol_mm: float = SEAM_TOL_MM,
+    origin_shift: dict[int, tuple[float, float]] | None = None,
 ) -> list[Violation]:
     """Confirm CLO actually did what the plan said.
 
     Many CLO setters report nothing on failure, so a plan that "succeeded" may
     have changed nothing at all.  We measure the result instead of trusting it.
+
+    ``origin_shift`` carries the per-piece translation the caller applied to
+    the plan before writing, because CLO renormalises every piece so its
+    bounding box starts at the origin. Without it a correct edit whose plan
+    reached a negative coordinate reports every single point as misplaced by
+    the same amount -- the shape is right and the origin moved under it.
     """
+    origin_shift = origin_shift or {}
     out: list[Violation] = []
     moved_any = False
     for m in plan.moves:
@@ -653,14 +661,16 @@ def verify_applied(
             )
             continue
         landed = piece.outline[m.point_index]
-        err = dist(landed, m.after)
+        dx, dy = origin_shift.get(m.piece_index, (0.0, 0.0))
+        expected = Pt(m.after.x - dx, m.after.y - dy)
+        err = dist(landed, expected)
         if err > tol_mm:
             out.append(
                 Violation(
                     "move_not_applied",
                     BLOCK,
                     f"point {m.point_index} should be at "
-                    f"({m.after.x:.2f}, {m.after.y:.2f}) but is at "
+                    f"({expected.x:.2f}, {expected.y:.2f}) but is at "
                     f"({landed.x:.2f}, {landed.y:.2f}), off by {err:.2f} mm",
                     m.piece_index,
                 )

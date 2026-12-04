@@ -60,6 +60,7 @@ class FakeClo(BridgeClient):
         self.sim_step_sizes = []
         self.asset_root = None
         self.y_flip = None
+        self.renormalise = True
         self.avatar_loaded = None
         # A healthy bridge by default: a real OS timer, ticking on its own.
         self.backend = "win32-message-window"
@@ -289,6 +290,16 @@ class FakeClo(BridgeClient):
                 # notice.
                 self.outlines[pi][pt] = [float(m["x"]),
                                          self._flip(float(m["y"]))]
+                if self.renormalise:
+                    # CLO reports every piece with its bounding box at the
+                    # origin. A point written at a negative coordinate does
+                    # not stay negative; the whole piece translates.
+                    pts = self.outlines[pi]
+                    mx = min(q[0] for q in pts)
+                    my = min(q[1] for q in pts)
+                    if mx or my:
+                        self.outlines[pi] = [[q[0] - mx, q[1] - my]
+                                             for q in pts]
             applied += 1
             if pi not in touched:
                 touched.append(pi)
@@ -1446,3 +1457,49 @@ def test_writing_is_refused_when_the_y_frame_cannot_be_determined(tmp_path, monk
 
     assert out["applied"] is False
     assert "y frame" in out["reason"]
+
+
+def test_a_widening_that_crosses_the_origin_still_verifies(tmp_path, monkeypatch):
+    """The failure that blocked the first real garment edit.
+
+    Widening a trouser panel pushes its centre-front edge past x=0. CLO
+    will not store a negative coordinate -- it translates the whole piece
+    back to the origin -- so every point reported as misplaced by the same
+    43mm while the shape was perfectly correct.
+    """
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+
+    clo = FakeClo()
+    clo.y_flip = 1034.56
+    clo.renormalise = True
+    s = Session(client=clo)
+
+    # Let the panel out far enough that the plan reaches a negative x.
+    plan = s.plan_fit_change(pieces=[0], delta_mm=160.0)
+    assert plan["safe_to_apply"], plan.get("violations")
+    out = s.apply_plan(plan["plan_id"], simulate=False, look=False)
+
+    assert out["applied"] is True, out.get("verification")
+
+
+def test_the_shape_is_right_even_though_the_origin_moved(tmp_path, monkeypatch):
+    """What matters is the piece's size, not where CLO parks it."""
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+
+    clo = FakeClo()
+    clo.y_flip = 1034.56
+    s = Session(client=clo)
+
+    before_pts = [list(p) for p in clo.outlines[0]]
+    width_before = max(p[0] for p in before_pts) - min(p[0] for p in before_pts)
+
+    plan = s.plan_fit_change(pieces=[0], delta_mm=160.0)
+    s.apply_plan(plan["plan_id"], simulate=False, look=False)
+
+    after = clo.outlines[0]
+    width_after = max(p[0] for p in after) - min(p[0] for p in after)
+    assert abs((width_after - width_before) - 160.0) < 2.0, (
+        "the panel should be 160mm wider regardless of where its origin is")
+    assert min(p[0] for p in after) == 0.0, "CLO always reports min_x of zero"

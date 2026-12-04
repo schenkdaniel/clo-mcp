@@ -1235,6 +1235,33 @@ class Session:
         # it. Writing the wanted y straight through mirrors every point
         # about C, which turns a widening into a shredded outline and makes
         # CLO complain that the pattern self-intersects.
+        # CLO renormalises a piece so its bounding box starts at the
+        # origin: GetPatternOutlinePoints always reports min_x = min_y = 0.
+        # A plan is free to compute a point at a negative coordinate -- a
+        # widening pushes the centre-front edge past zero -- and CLO will
+        # not keep it. It translates the whole piece instead, which leaves
+        # every point off by the same amount and a verification that cannot
+        # pass however correct the shape is.
+        #
+        # So normalise the plan the way CLO will: work out the outline this
+        # edit produces, and shift the whole target set to the origin before
+        # writing. Then what is written and what CLO stores agree.
+        moved_by_piece: dict[int, dict[int, Any]] = {}
+        for m in plan.moves:
+            moved_by_piece.setdefault(m.piece_index, {})[m.point_index] = m.after
+
+        shift: dict[int, tuple[float, float]] = {}
+        for piece_index, edits in moved_by_piece.items():
+            try:
+                piece = before.by_index(piece_index)
+            except KeyError:
+                continue
+            predicted = [edits.get(i, pt) for i, pt in enumerate(piece.outline)]
+            if not predicted:
+                continue
+            shift[piece_index] = (min(pt.x for pt in predicted),
+                                  min(pt.y for pt in predicted))
+
         moves = []
         unknown_frame = []
         for m in plan.moves:
@@ -1253,11 +1280,14 @@ class Session:
             if not has_evidence:
                 unknown_frame.append(m.piece_index)
                 continue
+            dx, dy = shift.get(m.piece_index, (0.0, 0.0))
+            want_x = m.after.x - dx
+            want_y = m.after.y - dy
             flip = piece.y_flip_constant()
-            y = m.after.y if flip is None else flip - m.after.y
+            y = want_y if flip is None else flip - want_y
             moves.append({
                 "pattern": m.piece_index, "point": m.point_index,
-                "x": m.after.x, "y": y,
+                "x": want_x, "y": y,
             })
         if unknown_frame:
             # Guessing here corrupts geometry silently, so refuse instead.
@@ -1281,7 +1311,7 @@ class Session:
             out["clo_errors"] = result["errors"]
 
         after = self._scene(indices)
-        checks = verify_applied(before, after, plan)
+        checks = verify_applied(before, after, plan, origin_shift=shift)
         out["verification"] = violations_to_list(checks)
         out["applied"] = not blocking(checks)
 
