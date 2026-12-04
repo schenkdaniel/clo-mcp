@@ -314,3 +314,23 @@ This is the third distinct way CLO can accept an edit and not perform it,
 after `ExportZPrjW`'s arity and the mirrored write frame. Read the
 geometry back after every edit; a setter that returns cleanly has told you
 nothing.
+
+## The frame slides under a batch of moves
+
+Six points of the trouser back landed a uniform 411.79mm out in x while
+keeping their original y exactly. Unchanged y means CLO declined the move
+as written; an identical x shift across all six means the piece's frame
+moved beneath them partway through the batch.
+
+CLO renormalises a piece after a move, so absolute targets computed from
+one read go stale as the batch is applied: each write lands in a frame
+that no longer matches the one the plan was built in. The front panel
+survived it because its origin already sat at zero; the back panel starts
+at `min_x = 0.82` and drifts.
+
+The compensation needs a reference that moves only when the frame moves.
+The bounding box is no use -- it shifts whenever the shape changes, which
+is the entire point of the edit. Use a point the batch does not touch:
+its reported position can only change if the frame moved under it. Where
+every point of a piece is being moved there is no such witness and no
+compensation is possible.

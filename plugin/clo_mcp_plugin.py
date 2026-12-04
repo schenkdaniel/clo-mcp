@@ -71,7 +71,7 @@ RECENT_OPS_KEPT = 20
 # Kept in step with manifest.json by a test. The server compares this
 # against the copy it shipped, so a CLO-side script left over from an
 # earlier version is reported plainly instead of failing as "unknown op".
-PLUGIN_VERSION = "0.5.2"
+PLUGIN_VERSION = "0.5.3"
 DEFAULT_PORT = 9877
 PORT_ATTEMPTS = 10
 TICK_MS = 50
@@ -439,13 +439,69 @@ def op_move_points(params):
             "V8.0.3 (August 2025) and was fixed in V9.0.0 and V9.1.1"
         )
 
+    reader = getattr(pattern, "GetPatternOutlinePoints", None)
+
+    def read_point(pi, idx):
+        if reader is None:
+            return None
+        try:
+            pts = reader(pi)
+        except Exception:
+            return None
+        if not pts or idx >= len(pts):
+            return None
+        return (float(pts[idx][0]), float(pts[idx][1]))
+
     applied = 0
     errors = []
     touched = []
+    drifted = {}
+    # CLO renormalises a piece to the origin after a move, so a batch of
+    # absolute targets computed from one read goes stale as it is applied:
+    # the frame slides under the moves still to come. On the trouser back
+    # that showed up as six points landing a uniform 411.79mm out while
+    # keeping their original y.
+    #
+    # Record where each piece starts and re-measure before every move, so
+    # each target is expressed in the frame that exists when it is written
+    # rather than the one that existed when it was planned.
+    #
+    # The reference cannot be the bounding box: that moves whenever the
+    # shape changes, which is the whole point of the edit. It has to be a
+    # point this batch does not touch, whose reported position can only
+    # change if the frame moved beneath it. If every point of a piece is
+    # being moved there is no such witness, and no compensation is applied.
+    moved_points = {}
+    for m in moves:
+        moved_points.setdefault(int(m["pattern"]), set()).add(int(m["point"]))
+
+    anchor = {}
+    for pi, touched_points in moved_points.items():
+        pts = []
+        try:
+            pts = reader(pi) if reader else []
+        except Exception:
+            pts = []
+        spare = [i for i in range(len(pts)) if i not in touched_points]
+        anchor[pi] = (spare[0], read_point(pi, spare[0])) if spare else (None, None)
+
     for m in moves:
         try:
             pi = int(m["pattern"])
-            mover(pi, int(m["point"]), float(m["x"]), float(m["y"]))
+            a_idx, a_start = anchor.get(pi, (None, None))
+            shift_x = shift_y = 0.0
+            if a_idx is not None and a_start is not None:
+                now = read_point(pi, a_idx)
+                if now is not None:
+                    shift_x = now[0] - a_start[0]
+                    shift_y = now[1] - a_start[1]
+            if abs(shift_x) > 1e-6 or abs(shift_y) > 1e-6:
+                drifted[str(pi)] = [round(shift_x, 3), round(shift_y, 3)]
+            # The write frame mirrors y, so a positive drift in reported y
+            # is a negative correction on the way in.
+            mover(pi, int(m["point"]),
+                  float(m["x"]) - shift_x,
+                  float(m["y"]) + shift_y)
             applied += 1
             if pi not in touched:
                 touched.append(pi)
@@ -454,7 +510,6 @@ def op_move_points(params):
             break
 
     outlines = {}
-    reader = getattr(pattern, "GetPatternOutlinePoints", None)
     for pi in touched:
         if reader is None:
             break
@@ -464,6 +519,7 @@ def op_move_points(params):
             errors.append({"pattern": pi, "error": "read-back failed: %s" % exc})
 
     return {
+        "drift": drifted or None,
         "requested": len(moves),
         "applied": applied,
         "errors": errors,
