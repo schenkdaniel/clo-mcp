@@ -476,3 +476,30 @@ and the three waist stretches between dart notches.
 `CutPatternAlongInternalShapes(piece, shapeIndex, cutAndSew)` cuts a piece
 along an internal line and can leave the halves sewn together. That is the
 route from a drawn yoke line to a real yoke seam. Not yet tried.
+
+## A garment from scratch: create, sew, place (verified)
+
+A two-panel thong was drafted, sewn and draped on CLO 2026.2.180 with no
+library block involved. Every call worked on its first use:
+
+- `CreatePatternWithPoints` with spline points (type 2) for the leg
+  openings. Lines are numbered in the order the corner points were given,
+  starting from the first: the edge from point 0 to point 1 is line 0.
+  Spline points do not start a new line.
+- `AddSeamlinePairGroup(pieceA, lineA, pieceB, lineB, dirA, dirB) -> bool`
+  for 1:1 seams. Giving the two sides opposite directions (`True, False`)
+  when the lines were drawn running opposite ways on the body produced
+  seams that closed; the crotch seam showed a small spike after
+  simulation that has not been explained.
+- `GetArrangementList()` returns the avatar's named placement points (110
+  on FV2.1_Mia; none until an avatar is loaded). `SetArrangement(piece,
+  index)` puts a piece on one. `Leg_Skirt_Front` (95) and `Leg_Skirt_Back`
+  (98) are hip-level and centred, which suits a brief or a skirt.
+- `SetCamViewPoint(n)`: 2 front, 8 back, 4 right, 6 left, 1 and 3 the
+  three-quarter views. Needed to check the back of anything.
+
+Sizing came from `GetAvatarMeasurements`: waist and high-hip girths and
+the distance between them give the body girth at the height a low band
+sits, and the front and total rise give the crotch length.
+
+None of this is wrapped in a tool yet. It was done with `clo_run_python`.
