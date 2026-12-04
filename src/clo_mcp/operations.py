@@ -472,6 +472,254 @@ class Session:
             ),
         }
 
+    def plan_garment_change(
+        self,
+        pieces: Sequence[int],
+        *,
+        width_delta_mm: float = 0.0,
+        silhouette: str | None = None,
+        silhouette_delta_mm: float = 0.0,
+        rise_delta_mm: float = 0.0,
+        length_delta_mm: float = 0.0,
+        waist_y: float | None = None,
+        crotch_y: float | None = None,
+        knee_y: float | None = None,
+    ) -> dict[str, Any]:
+        """Several fit changes at once, composed into one checked plan.
+
+        "Baggy, low-rise, barrel leg" is three operations on the same points,
+        so they are chained rather than merged -- each sees what the one
+        before it did -- and the result is a single plan, checked as a whole
+        and committed as a whole. A half-applied compound edit is worse than
+        none of it.
+
+        Pass every panel wrapping the same tube, so both get identical
+        treatment and the seams between them stay matched.
+        """
+        from .planner import compose, plan_vertical_change, silhouette_profile
+
+        self.caps().require("read_pieces", "edit_points")
+        if not pieces:
+            raise ValueError("name at least one piece")
+        wants = [width_delta_mm, silhouette_delta_mm, rise_delta_mm,
+                 length_delta_mm]
+        if not any(wants) and silhouette is None:
+            raise ValueError("no change asked for")
+
+        scene = self._scene(list(pieces))
+        per_panel = width_delta_mm / len(pieces) if width_delta_mm else 0.0
+        sil_per_panel = (
+            silhouette_delta_mm / len(pieces) if silhouette_delta_mm else 0.0)
+
+        profile = None
+        if silhouette is not None:
+            missing = [n for n, v in (("waist_y", waist_y),
+                                      ("crotch_y", crotch_y),
+                                      ("knee_y", knee_y)) if v is None]
+            if missing:
+                raise ValueError(
+                    f"a {silhouette} silhouette needs the heights it bends "
+                    f"around; missing {', '.join(missing)}. Get them from "
+                    "clo_measure -- the waist is the top of the piece, the "
+                    "crotch is where the inseam starts and the knee is about "
+                    "halfway down the leg."
+                )
+            profile = silhouette_profile(
+                silhouette, waist_y=float(waist_y), crotch_y=float(crotch_y),
+                knee_y=float(knee_y))
+            if not sil_per_panel:
+                raise ValueError(
+                    "silhouette_delta_mm says how much width the silhouette "
+                    "redistributes; it cannot be zero"
+                )
+
+        steps: list[Any] = []
+        for idx in pieces:
+            if per_panel:
+                steps.append(
+                    lambda sc, i=idx: plan_width_change(sc.by_index(i), per_panel))
+        for idx in pieces:
+            if profile is not None:
+                steps.append(
+                    lambda sc, i=idx: plan_width_change(
+                        sc.by_index(i), sil_per_panel, profile=profile))
+        for idx in pieces:
+            if rise_delta_mm:
+                if crotch_y is None:
+                    raise ValueError(
+                        "a rise change needs crotch_y: the height the rise is "
+                        "measured above. Get it from clo_measure."
+                    )
+                steps.append(
+                    lambda sc, i=idx: plan_vertical_change(
+                        sc.by_index(i), rise_delta_mm,
+                        pivot_y=float(crotch_y), region="above"))
+        for idx in pieces:
+            if length_delta_mm:
+                pivot = knee_y if knee_y is not None else crotch_y
+                if pivot is None:
+                    raise ValueError(
+                        "a length change needs knee_y or crotch_y as the "
+                        "height to lengthen below"
+                    )
+                steps.append(
+                    lambda sc, i=idx, pv=float(pivot): plan_vertical_change(
+                        sc.by_index(i), length_delta_mm,
+                        pivot_y=pv, region="below"))
+
+        described = ", ".join(
+            part for part in (
+                f"width {width_delta_mm:+.0f} mm" if width_delta_mm else "",
+                f"{silhouette} leg ({sil_per_panel:+.0f} mm per panel)"
+                if profile is not None else "",
+                f"rise {rise_delta_mm:+.0f} mm" if rise_delta_mm else "",
+                f"length {length_delta_mm:+.0f} mm" if length_delta_mm else "",
+            ) if part
+        )
+        plan = compose(scene, steps, intent=described)
+
+        model = (infer_seam_pairs(scene.pieces)
+                 if self.caps().has("seam_groups") else None)
+        violations = check_plan(scene, plan, model)
+        blockers = blocking(violations)
+        predicted = plan.predict(scene)
+
+        effect = []
+        for i in plan.piece_indices:
+            p0, p1 = scene.by_index(i), predicted[i]
+            _, min_y, _, max_y = bbox(p0.outline)
+            rows = []
+            for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+                y = max_y - (max_y - min_y) * frac
+                w0, w1 = width_at(p0.outline, y), width_at(p1.outline, y)
+                if w0 is None or w1 is None:
+                    continue
+                rows.append({"y_mm": round(y, 1), "before_mm": round(w0, 2),
+                             "after_mm": round(w1, 2),
+                             "change_mm": round(w1 - w0, 2)})
+            effect.append({
+                "piece": i, "name": p0.name, "widths": rows,
+                "height_before_mm": round(max_y - min_y, 1),
+                "height_after_mm": round(
+                    bbox(p1.outline)[3] - bbox(p1.outline)[1], 1),
+            })
+
+        plan_id = self._stash(plan, {"pieces": list(plan.piece_indices)})
+        return {
+            "plan_id": plan_id,
+            "intent": plan.intent,
+            "operations": len(steps),
+            "points_moved": len(plan.moves),
+            "pieces": list(plan.piece_indices),
+            "effect": effect,
+            "violations": violations_to_list(violations),
+            "safe_to_apply": not blockers,
+            "notes": plan.notes,
+            "next": (f"call clo_apply_plan with plan_id={plan_id!r}"
+                     if not blockers
+                     else "blocked: fix the violations above and re-plan"),
+        }
+
+    def draft_block(
+        self,
+        kind: str,
+        *,
+        size: str | None = None,
+        height_mm: float | None = None,
+        chest_mm: float | None = None,
+        options: dict[str, Any] | None = None,
+        create: bool = False,
+    ) -> dict[str, Any]:
+        """Draft a block from measurements, check it, and optionally create it.
+
+        Check clo_library first -- a bundled garment or block is
+        professionally drafted and already sewn, which beats this on every
+        axis. Drafting is for a figure CLO's avatars do not match, such as a
+        game character, or a garment it does not ship.
+        """
+        from .drafting import Measurements
+        from .drafting.bodice import BodiceOptions
+        from .drafting.measurements import preset
+        from .drafting.sleeve import SleeveOptions, draft_bodice_and_sleeve
+        from .drafting.trouser import TrouserOptions, draft_trouser
+
+        if size:
+            measurements = preset(size)
+        elif height_mm and chest_mm:
+            measurements = Measurements(height=height_mm, chest=chest_mm)
+        else:
+            raise ValueError(
+                "give either size (xs..xxl) or both height_mm and chest_mm"
+            )
+
+        opts = dict(options or {})
+        key = kind.strip().lower()
+        if key in ("trouser", "trousers", "jean", "jeans", "pant", "pants"):
+            block = draft_trouser(measurements, TrouserOptions(**opts))
+        elif key in ("bodice", "shirt", "tee", "t-shirt", "top"):
+            sleeve_keys = {f for f in vars(SleeveOptions()) }
+            s_opts = {k: v for k, v in opts.items() if k in sleeve_keys}
+            b_opts = {k: v for k, v in opts.items() if k not in sleeve_keys}
+            block = draft_bodice_and_sleeve(
+                measurements, BodiceOptions(**b_opts), SleeveOptions(**s_opts))
+        else:
+            raise ValueError(
+                f"no block for {kind!r}; available: trouser, bodice "
+                "(bodice includes a fitted sleeve)"
+            )
+
+        problems = block.validate()
+        out: dict[str, Any] = {
+            "block": block.name,
+            "valid": not problems,
+            "problems": problems,
+            **block.summary(),
+        }
+        if problems:
+            out["created"] = False
+            out["advice"] = (
+                "not created: a block whose seams do not match will not sew. "
+                "Adjust the options and draft again."
+            )
+            return out
+
+        if not create:
+            out["created"] = False
+            out["next"] = "call again with create=true to build it in CLO"
+            return out
+
+        self.caps().require("create_pieces")
+        made: dict[str, int] = {}
+        for name, piece in block.pieces.items():
+            index = self.client.call(
+                "pattern_api", "CreatePatternWithPoints",
+                piece.to_clo_points(), timeout=LONG_TIMEOUT)
+            made[name] = int(index) if isinstance(index, int) else -1
+        out["created"] = True
+        out["piece_indices"] = made
+
+        if self.caps().has("sew"):
+            module, fn = self.caps().resolve("sew")
+            out["sewing"] = {
+                "available": f"{module}.{fn}",
+                "done": False,
+                "note": (
+                    "the pieces are drafted into CLO but not sewn. The seams "
+                    "they need are listed under 'seams' above, with the edge "
+                    "point spans; sewing them through the API is not wired up "
+                    "yet, so sew them in CLO or ask me to try via "
+                    "clo_run_python."
+                ),
+            }
+        else:
+            out["sewing"] = {
+                "available": None,
+                "done": False,
+                "note": "this CLO build exposes no sewing function the server "
+                        "recognises; sew the pieces in CLO.",
+            }
+        return out
+
     def apply_plan(
         self,
         plan_id: str,

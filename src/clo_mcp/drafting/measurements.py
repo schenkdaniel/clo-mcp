@@ -37,6 +37,13 @@ class Measurements:
     bicep: float | None = None
     wrist: float | None = None
 
+    # Lower body
+    rise: float | None = None            # waist to crotch, sitting (crotch depth)
+    inseam: float | None = None          # crotch to floor
+    thigh: float | None = None
+    knee: float | None = None
+    ankle: float | None = None
+
     label: str = ""
 
     def resolved(self) -> "Measurements":
@@ -48,6 +55,7 @@ class Measurements:
         """
         chest = self.chest
         height = self.height
+        hip = self.hip if self.hip is not None else chest * 1.03
         return replace(
             self,
             waist=self.waist if self.waist is not None else chest * 0.84,
@@ -71,6 +79,11 @@ class Measurements:
             ),
             bicep=self.bicep if self.bicep is not None else chest * 0.33,
             wrist=self.wrist if self.wrist is not None else chest * 0.18,
+            rise=self.rise if self.rise is not None else height * 0.158,
+            inseam=self.inseam if self.inseam is not None else height * 0.45,
+            thigh=self.thigh if self.thigh is not None else hip * 0.58,
+            knee=self.knee if self.knee is not None else hip * 0.40,
+            ankle=self.ankle if self.ankle is not None else hip * 0.27,
         )
 
     def validate(self) -> list[str]:
@@ -104,6 +117,16 @@ class Measurements:
             )
         if m.bicep is not None and m.wrist is not None and m.wrist > m.bicep:
             problems.append("wrist is wider than bicep")
+        if m.knee is not None and m.thigh is not None and m.knee > m.thigh:
+            problems.append("knee is wider than thigh")
+        if m.ankle is not None and m.knee is not None and m.ankle > m.knee:
+            problems.append("ankle is wider than knee")
+        if m.rise is not None and m.inseam is not None:
+            if m.rise + m.inseam > m.height:
+                problems.append(
+                    f"rise ({m.rise:.0f}) plus inseam ({m.inseam:.0f}) exceeds "
+                    f"the whole height ({m.height:.0f})"
+                )
         return problems
 
     def summary(self) -> dict[str, float]:

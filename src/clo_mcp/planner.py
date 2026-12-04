@@ -14,13 +14,94 @@ same amount, so seam equality survives the edit -- which is the whole game.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Sequence
+from typing import Callable, Literal, Sequence
 
 from .geometry import EPS, Pt, bbox, width_at
 from .models import Piece, Scene
 from .topology import EditPlan, PointMove
 
 Side = Literal["both", "left", "right"]
+
+
+@dataclass(frozen=True)
+class Profile:
+    """How much of a width change applies at each height.
+
+    A list of (height, scale) control points, interpolated linearly and
+    clamped beyond the ends. This is what a silhouette *is*, geometrically: a
+    barrel leg is full scale through the thigh and knee and much less at the
+    waist and hem, which no single ramp can express because it is not
+    monotonic.
+
+    Front and back panels must be given the same profile. Then every point at
+    a given height moves by the same amount on both, so the seams between
+    them change identically and stay matched -- the property the whole edit
+    path depends on.
+    """
+
+    points: tuple[tuple[float, float], ...]
+
+    def __post_init__(self) -> None:
+        if len(self.points) < 1:
+            raise ValueError("a profile needs at least one control point")
+
+    def at(self, y: float) -> float:
+        pts = sorted(self.points, key=lambda p: p[0])
+        if y <= pts[0][0]:
+            return pts[0][1]
+        if y >= pts[-1][0]:
+            return pts[-1][1]
+        for (y0, s0), (y1, s1) in zip(pts, pts[1:]):
+            if y0 <= y <= y1:
+                if abs(y1 - y0) < EPS:
+                    return s1
+                t = (y - y0) / (y1 - y0)
+                return s0 + (s1 - s0) * t
+        return pts[-1][1]
+
+    @staticmethod
+    def uniform() -> "Profile":
+        return Profile(((0.0, 1.0),))
+
+
+# The named silhouettes, as width profiles. This is the whole mapping from
+# fashion vocabulary to geometry: a shape is where the width goes.
+SILHOUETTES = ("straight", "barrel", "bootcut", "skinny", "wide", "flare", "tapered")
+
+
+def silhouette_profile(
+    name: str, *, waist_y: float, crotch_y: float, knee_y: float, hem_y: float = 0.0
+) -> Profile:
+    """Build a width profile for a named leg shape.
+
+    Scales are relative: 1.0 takes the full change asked for, 0.3 takes less,
+    1.4 takes more than asked. So a barrel at -100 mm pulls the waist in a
+    little, the thigh and knee fully, and the hem hard.
+    """
+    key = name.strip().lower()
+    thigh_y = crotch_y - (crotch_y - knee_y) * 0.25
+    table = {
+        "straight": ((waist_y, 1.0), (hem_y, 1.0)),
+        # Full through the leg, pulled in at both ends: the barrel curve.
+        "barrel": ((waist_y, 0.25), (crotch_y, 0.85), (thigh_y, 1.0),
+                   (knee_y, 1.0), (hem_y, 0.35)),
+        # Close at the knee, opening below it.
+        "bootcut": ((waist_y, 0.2), (crotch_y, 0.5), (knee_y, 0.9),
+                    (hem_y, -0.4)),
+        "skinny": ((waist_y, 0.2), (crotch_y, 0.6), (knee_y, 1.1),
+                   (hem_y, 1.4)),
+        "tapered": ((waist_y, 0.0), (crotch_y, 0.3), (knee_y, 0.9),
+                    (hem_y, 1.3)),
+        # Full and getting fuller.
+        "wide": ((waist_y, 0.3), (crotch_y, 0.9), (knee_y, 1.1), (hem_y, 1.2)),
+        "flare": ((waist_y, 0.2), (crotch_y, 0.6), (knee_y, 0.8),
+                  (hem_y, 1.6)),
+    }
+    if key not in table:
+        raise ValueError(
+            f"unknown silhouette {name!r}; known: {', '.join(SILHOUETTES)}"
+        )
+    return Profile(table[key])
 
 
 @dataclass(frozen=True)
@@ -53,6 +134,14 @@ class Ramp:
             return 1.0
         return (hi - y) / (hi - lo)
 
+    def as_profile(self) -> Profile:
+        if self.start_y is None and self.full_y is None:
+            return Profile.uniform()
+        lo = self.full_y if self.full_y is not None else self.start_y
+        hi = self.start_y if self.start_y is not None else self.full_y
+        assert lo is not None and hi is not None
+        return Profile(((hi, 0.0), (lo, 1.0)))
+
 
 def classify_sides(piece: Piece) -> dict[int, str]:
     """Label each outline point ``left``, ``right`` or ``centre``.
@@ -84,6 +173,7 @@ def plan_width_change(
     delta_mm: float,
     *,
     ramp: Ramp | None = None,
+    profile: Profile | None = None,
     sides: Side = "both",
     frozen_points: Sequence[int] = (),
     hold_lines: Sequence[int] = (),
@@ -96,7 +186,8 @@ def plan_width_change(
     """
     if len(piece.outline) < 3:
         raise ValueError(f"piece {piece.index} has too few points to edit")
-    ramp = ramp or Ramp()
+    if profile is None:
+        profile = (ramp or Ramp()).as_profile()
     labels = classify_sides(piece)
     frozen = set(frozen_points)
 
@@ -110,7 +201,7 @@ def plan_width_change(
         label = labels.get(i, "centre")
         if label not in active:
             continue
-        scale = ramp.at(p.y)
+        scale = profile.at(p.y)
         if scale <= EPS:
             continue
         # Positive delta widens, so the left chain goes further left.
@@ -137,8 +228,82 @@ def plan_width_change(
     )
     if not moves:
         plan.notes.append(
-            "no points fell inside the edited band; check the ramp heights "
+            "no points fell inside the edited band; check the profile heights "
             "against the piece's y range"
+        )
+    return plan
+
+
+def plan_vertical_change(
+    piece: Piece,
+    delta_mm: float,
+    *,
+    pivot_y: float,
+    region: Literal["above", "below"] = "above",
+    span_mm: float | None = None,
+    frozen_points: Sequence[int] = (),
+    intent: str = "",
+) -> EditPlan:
+    """Lengthen or shorten one end of a piece, pivoting at a height.
+
+    This is how a rise or a hem length changes. Everything on the chosen side
+    of ``pivot_y`` is scaled toward or away from it, so the shape of what sits
+    there is preserved in proportion rather than squashed -- which matters for
+    a crotch curve, where a lower rise really does mean a shorter curve and
+    not a translated one.
+
+    Points move vertically only, so horizontal widths are untouched.
+    """
+    if len(piece.outline) < 3:
+        raise ValueError(f"piece {piece.index} has too few points to edit")
+    above = region == "above"
+    if span_mm is None:
+        _, min_y, _, max_y = bbox(piece.outline)
+        span_mm = (max_y - pivot_y) if above else (pivot_y - min_y)
+    if span_mm <= EPS:
+        raise ValueError(
+            f"there is nothing {region} y={pivot_y:.0f} mm on this piece to "
+            "lengthen or shorten"
+        )
+    if span_mm + delta_mm <= EPS:
+        raise ValueError(
+            f"taking {abs(delta_mm):.0f} mm off a {span_mm:.0f} mm span would "
+            "leave nothing; the change is larger than the region it applies to"
+        )
+
+    factor = (span_mm + delta_mm) / span_mm
+    frozen = set(frozen_points)
+    moves: list[PointMove] = []
+    for i, p in enumerate(piece.outline):
+        if i in frozen:
+            continue
+        on_side = (p.y > pivot_y + EPS) if above else (p.y < pivot_y - EPS)
+        if not on_side:
+            continue
+        new_y = pivot_y + (p.y - pivot_y) * factor
+        if abs(new_y - p.y) < EPS:
+            continue
+        moves.append(
+            PointMove(
+                piece_index=piece.index,
+                point_index=i,
+                before=p,
+                after=Pt(p.x, new_y),
+            )
+        )
+
+    plan = EditPlan(
+        intent=intent or (
+            f"change piece {piece.index} by {delta_mm:+.1f} mm {region} "
+            f"y={pivot_y:.0f}"
+        ),
+        moves=moves,
+        frozen_points=[(piece.index, i) for i in frozen],
+    )
+    plan.expected["vertical_delta_mm"] = delta_mm
+    if not moves:
+        plan.notes.append(
+            f"no points sit {region} y={pivot_y:.0f} mm on this piece"
         )
     return plan
 
@@ -211,6 +376,65 @@ def plan_circumference_change(
     merged.expected["circumference_delta_mm"] = circumference_delta_mm
     merged.expected["per_panel_delta_mm"] = per_panel
     return merged
+
+
+def compose(
+    scene: Scene, steps: Sequence[Callable[[Scene], EditPlan]], intent: str = ""
+) -> EditPlan:
+    """Chain edits that touch the same points, into one atomic plan.
+
+    "Baggy, low-rise, barrel leg" is three operations on the same vertices, so
+    they cannot simply be merged -- the second has to see what the first did.
+    Each step is handed the geometry as it would stand after the ones before
+    it, and the result is a single plan whose moves run from the real starting
+    positions to the final ones.
+
+    One plan matters because a half-applied compound edit is worse than none:
+    it is checked as a whole and committed as a whole.
+    """
+    if not steps:
+        raise ValueError("nothing to compose")
+
+    final: dict[tuple[int, int], PointMove] = {}
+    holds: list[tuple[int, int]] = []
+    frozen: list[tuple[int, int]] = []
+    notes: list[str] = []
+    expected: dict[str, float] = {}
+    current = scene
+
+    for step in steps:
+        plan = step(current)
+        notes.extend(plan.notes)
+        holds.extend(plan.hold_lengths)
+        frozen.extend(plan.frozen_points)
+        expected.update(plan.expected)
+        for m in plan.moves:
+            key = (m.piece_index, m.point_index)
+            origin = final[key].before if key in final else m.before
+            final[key] = PointMove(
+                piece_index=m.piece_index,
+                point_index=m.point_index,
+                before=origin,
+                after=m.after,
+            )
+        if plan.moves:
+            predicted = plan.predict(current)
+            current = Scene(
+                pieces=[predicted.get(p.index, p) for p in current.pieces],
+                clo_version=current.clo_version,
+                project=current.project,
+                notes=list(current.notes),
+            )
+
+    out = EditPlan(
+        intent=intent or f"{len(steps)} edits applied together",
+        moves=[final[k] for k in sorted(final)],
+        hold_lengths=holds,
+        frozen_points=frozen,
+        expected=expected,
+        notes=notes,
+    )
+    return out
 
 
 def measure_width_change(

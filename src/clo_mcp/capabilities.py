@@ -65,6 +65,19 @@ FEATURES: tuple[Feature, ...] = (
         (("pattern_api", "GetSeamlinePairGroupListInPattern"),),
     ),
     Feature(
+        "create_pieces",
+        "draft new pattern pieces into the scene",
+        (("pattern_api", "CreatePatternWithPoints"),),
+    ),
+    Feature(
+        "sew",
+        "sew drafted pieces together, rather than leaving that to be done by "
+        "hand in CLO",
+        (),
+        (("pattern_api", ("AddSeamlinePairGroup", "AddSeamlinePairGroupPartial",
+                          "AddSeamlinePair", "AddSegmentSewing")),),
+    ),
+    Feature(
         "grading",
         "resize through CLO's own grading machinery rather than moving points",
         (("pattern_api", "SetPatternPointsGradingPositionOffsets"),),

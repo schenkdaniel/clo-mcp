@@ -130,6 +130,84 @@ def clo_plan_fit_change(
 
 
 @mcp.tool()
+def clo_plan_garment_change(
+    pieces: list[int],
+    width_delta_mm: float = 0.0,
+    silhouette: str | None = None,
+    silhouette_delta_mm: float = 0.0,
+    rise_delta_mm: float = 0.0,
+    length_delta_mm: float = 0.0,
+    waist_y: float | None = None,
+    crotch_y: float | None = None,
+    knee_y: float | None = None,
+) -> Any:
+    """Several fit changes at once, as one checked plan. Changes nothing yet.
+
+    This is the tool for a request with more than one adjective in it. "Baggy
+    low-rise barrel jean" is three operations on the same points, and they
+    have to be chained so each sees what the one before it did:
+
+    - width_delta_mm: overall girth. Positive lets it out. Split across the
+      panels you name, so pass every panel of the tube.
+    - silhouette + silhouette_delta_mm: redistributes width down the leg.
+      One of straight, barrel, bootcut, skinny, tapered, wide, flare. A
+      barrel is full through the thigh and knee and pulled in at the hem,
+      which no single taper can express. Needs waist_y, crotch_y and knee_y.
+    - rise_delta_mm: negative for a lower rise. Needs crotch_y.
+    - length_delta_mm: positive to lengthen the leg. Needs knee_y or crotch_y.
+
+    Get the heights from clo_measure first: the waist is the top of the piece,
+    the crotch is where the inseam starts, the knee is about halfway down.
+
+    Returns one plan_id covering everything, with before and after widths and
+    any violations. Apply it with clo_apply_plan.
+    """
+    return _guard(
+        session.plan_garment_change, pieces,
+        width_delta_mm=width_delta_mm, silhouette=silhouette,
+        silhouette_delta_mm=silhouette_delta_mm, rise_delta_mm=rise_delta_mm,
+        length_delta_mm=length_delta_mm, waist_y=waist_y, crotch_y=crotch_y,
+        knee_y=knee_y,
+    )
+
+
+@mcp.tool()
+def clo_draft_block(
+    kind: str,
+    size: str | None = None,
+    height_mm: float | None = None,
+    chest_mm: float | None = None,
+    options: dict | None = None,
+    create: bool = False,
+) -> Any:
+    """Draft a pattern block from measurements and check it.
+
+    Check clo_library first. A bundled garment or block is professionally
+    drafted and already sewn, which beats this on every axis. Draft only for a
+    figure CLO's avatars do not match, such as a game character, or a garment
+    CLO does not ship.
+
+    kind is "trouser" or "bodice" (bodice includes a sleeve fitted to its own
+    armscye). Give either size ("xs" to "xxl") or both height_mm and chest_mm;
+    everything else is derived and can be overridden through options.
+
+    Useful options for a trouser: hip_ease_mm (60 close, 300 baggy),
+    rise_change_mm (negative for low-rise), thigh_mm / knee_mm / hem_mm as
+    full circumferences to draw a silhouette directly. For a bodice:
+    ease_mm, shoulder_extra_mm and scye_lower_mm together for a dropped
+    shoulder, length_mm, cap_ease_mm.
+
+    Returns every piece with its edge lengths, every seam with whether it
+    matches, and any problems. Nothing is created unless create=true, and a
+    block whose seams do not match is never created.
+    """
+    return _guard(
+        session.draft_block, kind, size=size, height_mm=height_mm,
+        chest_mm=chest_mm, options=options, create=create,
+    )
+
+
+@mcp.tool()
 def clo_apply_plan(
     plan_id: str, checkpoint: bool = True, simulate: bool = True, look: bool = True,
 ) -> Any:

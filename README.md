@@ -209,7 +209,11 @@ sew. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `clo_status` | bridge health, CLO version, capability report |
 | `clo_scene` | pieces with names, body regions, extents, seam groups |
 | `clo_measure` | widths down a piece and every seam length |
-| `clo_plan_fit_change` | propose an edit and check it — **touches nothing** |
+| `clo_library` | what this CLO install ships: garments, blocks, avatars |
+| `clo_open_library_item` | open a bundled garment or block by name |
+| `clo_plan_fit_change` | propose one edit and check it — **touches nothing** |
+| `clo_plan_garment_change` | several edits at once, composed into one checked plan |
+| `clo_draft_block` | draft a trouser or bodice block from measurements |
 | `clo_apply_plan` | commit a plan, then prove it landed |
 | `clo_checkpoint` / `clo_restore` | restore points, since the API has no undo |
 | `clo_simulate` | run the cloth sim |
