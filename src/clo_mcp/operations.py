@@ -867,20 +867,37 @@ class Session:
         if not candidates:
             raise RuntimeError("this install has no library items to open")
 
-        needle = name.strip().lower()
+        # Men's and women's blocks share file names, so the folder has to be
+        # usable to tell them apart: "women trouser", "Women/Trousers_Basic"
+        # and a bare name all work, and every word given must be found in
+        # the folder or the name.
+        needle = name.strip().lower().replace("\\", "/")
+        words = [w for w in re.split(r"[\s/]+", needle) if w]
+
+        def label(c: dict[str, str]) -> str:
+            folder = c["folder"].replace("\\", "/")
+            return f"{folder}/{c['name']}" if folder not in ("", ".") else c["name"]
+
+        def word_hit(word: str, text: str) -> bool:
+            # "men" must not match inside "women".
+            return re.search(r"(?<![a-z])" + re.escape(word), text) is not None
+
+        full = [c for c in candidates if label(c).lower() == needle]
         exact = [c for c in candidates if c["name"].lower() == needle]
-        partial = [c for c in candidates if needle in c["name"].lower()]
-        hits = exact or partial
+        partial = [c for c in candidates
+                   if words and all(word_hit(w, label(c).lower()) for w in words)]
+        hits = full or exact or partial
         if not hits:
             raise ValueError(
                 f"nothing in the library matches {name!r}. Available: "
-                + ", ".join(sorted(c["name"] for c in candidates)[:25])
+                + ", ".join(sorted(label(c) for c in candidates)[:25])
             )
         if len(hits) > 1:
             return {
                 "opened": False,
-                "ambiguous": [c["name"] for c in hits],
-                "detail": f"{name!r} matches several items; name one exactly",
+                "ambiguous": [label(c) for c in hits],
+                "detail": (f"{name!r} matches several items; give one of "
+                           "these back exactly, folder included"),
             }
 
         chosen = hits[0]
@@ -1093,6 +1110,8 @@ class Session:
         crotch_y: float | None = None,
         knee_y: float | None = None,
         twist_mm: float = 0.0,
+        width_start_y: float | None = None,
+        width_full_y: float | None = None,
     ) -> dict[str, Any]:
         """Several fit changes at once, composed into one checked plan.
 
@@ -1151,11 +1170,24 @@ class Session:
                     "redistributes; it cannot be zero"
                 )
 
+        width_ramp = None
+        if width_start_y is not None or width_full_y is not None:
+            if not per_panel:
+                raise ValueError(
+                    "width_start_y and width_full_y shape width_delta_mm; "
+                    "give a width change for them to apply to")
+            width_ramp = Ramp(start_y=width_start_y, full_y=width_full_y)
+
         steps: list[Any] = []
         for idx in pieces:
             if per_panel:
+                # With a ramp the width change fades in between two heights,
+                # which is what "baggy but keep the waist" needs: fullness
+                # that starts below the waistband and is complete by the
+                # hip or crotch.
                 steps.append(
-                    lambda sc, i=idx: plan_width_change(sc.by_index(i), per_panel))
+                    lambda sc, i=idx: plan_width_change(
+                        sc.by_index(i), per_panel, ramp=width_ramp))
         for idx in pieces:
             if profile is not None:
                 steps.append(

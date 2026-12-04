@@ -762,7 +762,8 @@ def test_opening_a_library_item_by_partial_name(tmp_path, monkeypatch):
     # "T-shirt" matches two, so it must ask rather than guess.
     amb = s.open_library_item("T-shirt")
     assert amb["opened"] is False
-    assert sorted(amb["ambiguous"]) == ["Female_T-shirt", "Male_T-shirt"]
+    assert sorted(amb["ambiguous"]) == ["Garment/Female_T-shirt",
+                                        "Garment/Male_T-shirt"]
 
     with pytest.raises(ValueError, match="nothing in the library matches"):
         s.open_library_item("tuxedo")
@@ -1738,3 +1739,42 @@ def test_an_internal_shape_that_did_not_appear_is_reported():
     out = Session(client=clo).add_internal_shape(0, [[10.0, 10.0], [50.0, 50.0]])
 
     assert out["created"] is False
+
+
+def test_library_items_with_the_same_name_are_told_apart_by_folder(tmp_path):
+    for who in ("Men", "Women"):
+        d = tmp_path / "Blocks" / who
+        d.mkdir(parents=True)
+        (d / "Trousers_Basic.zmod").write_bytes(b"x")
+    fake = FakeClo()
+    fake.asset_root = str(tmp_path)
+    s = Session(client=fake)
+    vague = s.open_library_item("Trousers_Basic")
+    assert vague["opened"] is False
+    assert sorted(vague["ambiguous"]) == ["Blocks/Men/Trousers_Basic",
+                                          "Blocks/Women/Trousers_Basic"]
+    # "men" must not match inside "women".
+    assert s.open_library_item("men trousers")["path"].replace("\\", "/").endswith(
+        "Blocks/Men/Trousers_Basic.zmod")
+    assert s.open_library_item("women trousers")["opened"] is True
+    assert s.open_library_item("Blocks/Women/Trousers_Basic")["opened"] is True
+
+
+def test_a_ramped_width_change_in_the_one_shot_tool_leaves_the_waist(session):
+    scene = session.scene(detail=False)
+    piece = scene["pieces"][0]
+    measure = session.measure(0)
+    ys = [row["y_mm"] for row in measure["widths"]]
+    top, bottom = max(ys), min(ys)
+    out = session.plan_garment_change(
+        [0, 1], width_delta_mm=80,
+        width_start_y=top, width_full_y=(top + bottom) / 2)
+    rows = out["effect"][0]["widths"]
+    assert abs(rows[0]["change_mm"]) < 1.0            # at the waist: untouched
+    assert rows[-1]["change_mm"] == pytest.approx(40, abs=2)   # full below
+
+
+def test_a_ramp_with_no_width_change_is_refused(session):
+    with pytest.raises(ValueError):
+        session.plan_garment_change([0, 1], rise_delta_mm=-20, waist_y=1000,
+                                    crotch_y=700, width_start_y=900)

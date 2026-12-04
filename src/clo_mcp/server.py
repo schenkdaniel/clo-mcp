@@ -144,6 +144,8 @@ def clo_plan_garment_change(
     crotch_y: float | None = None,
     knee_y: float | None = None,
     twist_mm: float = 0.0,
+    width_start_y: float | None = None,
+    width_full_y: float | None = None,
 ) -> Any:
     """Several fit changes at once, as one checked plan. Changes nothing yet.
 
@@ -158,6 +160,10 @@ def clo_plan_garment_change(
       barrel is full through the thigh and knee and pulled in at the hem,
       which no single taper can express. Needs waist_y, crotch_y and knee_y.
     - rise_delta_mm: negative for a lower rise. Needs crotch_y.
+    - width_start_y, width_full_y: fade the width change in between two
+      heights instead of applying it everywhere. For "baggy but keep the
+      waist", start at the waistband and reach full at the hip or crotch.
+      Heights are in the piece's own reported coordinates, from clo_measure.
     - length_delta_mm: positive to lengthen the leg. Needs knee_y or crotch_y.
     - twist_mm: a twisted-seam leg. The hem slides sideways by this much and
       the crotch stays put, so the outseam spirals toward the front. 15-25 is
@@ -182,6 +188,7 @@ def clo_plan_garment_change(
         silhouette_delta_mm=silhouette_delta_mm, rise_delta_mm=rise_delta_mm,
         length_delta_mm=length_delta_mm, waist_y=waist_y, crotch_y=crotch_y,
         knee_y=knee_y, twist_mm=twist_mm,
+        width_start_y=width_start_y, width_full_y=width_full_y,
     )
 
 
