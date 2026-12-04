@@ -27,10 +27,29 @@ terminal.
 
 ### Step 1 — install the extension
 
-1. Download **`clo-mcp.mcpb`** from the
-   [Releases page](https://github.com/schenkdaniel/clo-mcp/releases).
-2. Double-click it. Claude Desktop opens and offers to install it.
-3. Click **Install**.
+If someone handed you a **`clo-mcp.mcpb`** file, double-click it: Claude
+Desktop opens and offers to install it. Click **Install**, and skip to step 2.
+
+Otherwise it has to be built, which is one command and needs Python:
+
+```bash
+git clone https://github.com/schenkdaniel/clo-mcp
+cd clo-mcp
+python scripts/build_bundle.py
+```
+
+That writes `dist/clo-mcp.mcpb`. Double-click it.
+
+> **Maintainer note.** There is no Releases page yet. Pushing a version tag
+> builds the bundle, runs the tests and publishes it as a release asset, so
+> the download becomes a link anyone can use:
+>
+> ```bash
+> git tag v0.1.0 && git push origin v0.1.0
+> ```
+>
+> The tag has to match `version` in `manifest.json`, or the workflow stops --
+> Claude Desktop will not offer an update unless that version is bumped.
 
 ### Step 2 — connect CLO
 

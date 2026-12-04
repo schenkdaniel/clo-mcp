@@ -1,0 +1,59 @@
+name: Release
+
+# Pushing a version tag builds the bundle and publishes it as a release
+# asset, so the README's download link is true without anyone assembling a
+# release by hand.
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install -e '.[dev]'
+
+      # A bundle that fails its own tests is not worth publishing.
+      - name: Test
+        run: pytest -q
+
+      - name: Build the bundle
+        run: python scripts/build_bundle.py
+
+      - name: Check the manifest version matches the tag
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          MANIFEST=$(python -c "import json;print(json.load(open('manifest.json'))['version'])")
+          if [ "v$MANIFEST" != "$TAG" ]; then
+            echo "manifest.json says $MANIFEST but the tag is $TAG."
+            echo "Claude Desktop will not offer an update unless the manifest"
+            echo "version is bumped, so these have to agree."
+            exit 1
+          fi
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          gh release create "$TAG" dist/clo-mcp.mcpb \
+            --title "clo-mcp $TAG" \
+            --generate-notes
