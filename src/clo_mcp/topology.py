@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
 from .geometry import (
-    EPS, Pt, bbox, dist, polyline_length, self_intersections, signed_area, width_at,
+    EPS, Pt, dist, self_intersections, signed_area, width_at,
 )
 from .models import Piece, Scene
 

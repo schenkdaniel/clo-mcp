@@ -14,7 +14,7 @@ import json
 from dataclasses import dataclass, field, replace
 from typing import Any, Sequence
 
-from .geometry import EPS, Pt, dist, polyline_length, to_points
+from .geometry import Pt, dist, polyline_length, to_points
 
 
 def _parse_pt(raw: Any) -> Pt | None:

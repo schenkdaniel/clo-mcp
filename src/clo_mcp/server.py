@@ -8,7 +8,7 @@ the MCP SDK present.
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 

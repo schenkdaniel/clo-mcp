@@ -27,13 +27,13 @@ from . import capabilities as caps_mod
 from .capabilities import Capabilities
 from .client import LONG_TIMEOUT, BridgeClient, BridgeError
 from .geometry import bbox, width_at
-from .models import Piece, Scene
+from .models import Scene
 from .planner import (
     Ramp, describe_piece_extent, plan_circumference_change, plan_width_change,
 )
 from .topology import (
-    BLOCK, EditPlan, SeamModel, blocking, check_plan, infer_seam_pairs,
-    plan_from_dict, plan_to_dict, verify_applied, violations_to_list,
+    EditPlan, blocking, check_plan, infer_seam_pairs, plan_from_dict,
+    plan_to_dict, verify_applied, violations_to_list,
 )
 
 CHECKPOINT_DIR = os.path.join(os.path.expanduser("~"), ".clo-mcp", "checkpoints")

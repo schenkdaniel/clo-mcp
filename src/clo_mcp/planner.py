@@ -13,7 +13,6 @@ same amount, so seam equality survives the edit -- which is the whole game.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Literal, Sequence
 
