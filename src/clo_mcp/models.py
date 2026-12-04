@@ -57,6 +57,12 @@ class Line:
         )
 
 
+# Two points a tenth of a millimetre apart are the same point on a pattern.
+LINE_MATCH_TOL_MM = 0.5
+
+_UNSET = object()
+
+
 @dataclass
 class Piece:
     """A pattern piece: its outline points plus whatever metadata we could read.
@@ -77,6 +83,9 @@ class Piece:
     fabric_index: int = -1
     arrangement: str = ""
     missing: list[str] = field(default_factory=list)
+    # Worked out once per piece, then reused.
+    _line_offset: Any = _UNSET
+    _y_flip: Any = _UNSET
 
     def with_moves(self, moves: dict[int, Pt]) -> "Piece":
         """A copy with the given outline points relocated.  Used to predict the
@@ -89,31 +98,59 @@ class Piece:
                     f"no index {i}"
                 )
             pts[i] = p
-        return replace(self, outline=pts, lines=list(self.lines))
+        # Resolve the correspondence against the *original* geometry and
+        # carry the answer over. It has to be resolved first: the check runs
+        # on x, and moving a point changes x, so recomputing it against the
+        # edited outline would fail to find a mapping that is still correct.
+        return replace(self, outline=pts, lines=list(self.lines),
+                       _line_offset=self.line_index_offset(),
+                       _y_flip=self.y_flip_constant())
 
     def line_point_span(self, line_index: int) -> list[int]:
         """Outline point indices lying along ``line_index``, in order.
 
-        CLO hands out line endpoints as coordinates, not as point indices, so
-        the bridge has to be built here.  We snap the line's endpoints to the
-        nearest outline vertices and then walk the ring -- choosing the
-        direction whose chord length better matches the length CLO reported for
-        that line, which makes CLO's own number the tie-breaker rather than a
-        guess about winding.
+        The two APIs do not share a coordinate frame. Measured on CLO
+        2026.2.180: ``GetPatternLineInfo`` and ``GetPatternOutlinePoints``
+        agree exactly on x, but their y axes are mirrored against a per-piece
+        constant, ``y_line = C - y_outline``. Snapping a line endpoint to the
+        nearest outline vertex therefore matches on x alone and returns
+        nonsense -- zero-length spans, or spans belonging to a different
+        line entirely.
+
+        They are, however, in the same order: line *i* runs from outline
+        point *i* to *i+1*. That is checked against x, the axis the two
+        agree on, so a build that orders them differently is detected rather
+        than silently mismeasured.
         """
         line = next((ln for ln in self.lines if ln.index == line_index), None)
         if line is None:
             raise KeyError(f"piece {self.index} has no line {line_index}")
-        if line.start is None or line.end is None:
-            raise ValueError(
-                f"line {line_index} on piece {self.index} carries no endpoints; "
-                "this build's GetPatternLineInfo did not report them"
-            )
         if len(self.outline) < 2:
             raise ValueError(f"piece {self.index} has no outline to walk")
 
-        i0 = min(range(len(self.outline)), key=lambda i: dist(self.outline[i], line.start))
-        i1 = min(range(len(self.outline)), key=lambda i: dist(self.outline[i], line.end))
+        offset = self.line_index_offset()
+        if offset is not None:
+            position = self.lines.index(line)
+            n = len(self.outline)
+            start = (position + offset) % n
+            return [start, (start + 1) % n]
+
+        # No index correspondence: fall back to snapping, with the frames
+        # reconciled first.
+        if line.start is None or line.end is None:
+            raise ValueError(
+                f"line {line_index} on piece {self.index} carries no "
+                "endpoints, and its lines do not correspond to its outline "
+                "points, so it cannot be located"
+            )
+        flip = self.y_flip_constant()
+        start_pt = self._to_outline_frame(line.start, flip)
+        end_pt = self._to_outline_frame(line.end, flip)
+
+        i0 = min(range(len(self.outline)),
+                 key=lambda i: dist(self.outline[i], start_pt))
+        i1 = min(range(len(self.outline)),
+                 key=lambda i: dist(self.outline[i], end_pt))
         if i0 == i1:
             return [i0]
 
@@ -125,6 +162,71 @@ class Piece:
             return abs(chord - line.length)
 
         return forward if err(forward) <= err(backward) else backward
+
+    def line_index_offset(self) -> int | None:
+        """How far the line list is rotated against the outline, if at all.
+
+        Returns the offset k such that line *i* spans outline points *i+k*
+        and *i+k+1*, or None when no rotation lines them up. Checked on x,
+        because that is the axis the two APIs agree on.
+        """
+        if self._line_offset is not _UNSET:
+            return self._line_offset
+
+        self._line_offset = None
+        n = len(self.outline)
+        if n < 3 or len(self.lines) != n:
+            return None
+        if any(ln.start is None or ln.end is None for ln in self.lines):
+            return None
+
+        for k in range(n):
+            ok = True
+            for position, ln in enumerate(self.lines):
+                assert ln.start is not None and ln.end is not None
+                a = self.outline[(position + k) % n]
+                b = self.outline[(position + k + 1) % n]
+                if (abs(ln.start.x - a.x) > LINE_MATCH_TOL_MM
+                        or abs(ln.end.x - b.x) > LINE_MATCH_TOL_MM):
+                    ok = False
+                    break
+            if ok:
+                self._line_offset = k
+                return k
+        return None
+
+    def y_flip_constant(self) -> float | None:
+        """The constant C in ``y_line = C - y_outline``, if the axes differ.
+
+        None means the two already share a frame.
+        """
+        if self._y_flip is not _UNSET:
+            return self._y_flip
+
+        self._y_flip = None
+        ends = [p for ln in self.lines for p in (ln.start, ln.end)
+                if p is not None]
+        if not ends or not self.outline:
+            return None
+
+        same = max(abs(max(p.y for p in ends) - max(p.y for p in self.outline)),
+                   abs(min(p.y for p in ends) - min(p.y for p in self.outline)))
+        if same <= LINE_MATCH_TOL_MM:
+            return None
+
+        # Under a mirror, the highest outline point is the lowest line point.
+        candidate = max(p.y for p in self.outline) + min(p.y for p in ends)
+        flipped = max(abs((candidate - max(p.y for p in self.outline))
+                          - min(p.y for p in ends)),
+                      abs((candidate - min(p.y for p in self.outline))
+                          - max(p.y for p in ends)))
+        if flipped <= LINE_MATCH_TOL_MM:
+            self._y_flip = candidate
+        return self._y_flip
+
+    @staticmethod
+    def _to_outline_frame(point: Pt, flip: float | None) -> Pt:
+        return point if flip is None else Pt(point.x, flip - point.y)
 
     def _walk(self, i0: int, i1: int, step: int) -> list[int]:
         n = len(self.outline)

@@ -1,0 +1,23 @@
+{
+  "_source": "CLO 2026.2.180, Windows. Piece 0 of Modular Library/Style Presets/Women/Bottoms/Trousers_Front Pants.zmod, read via GetPatternOutlinePoints and GetPatternLineInfo. Captured because the two APIs disagree on the y axis and no synthetic fixture would have shown it.",
+  "y_flip_constant": 1034.56,
+  "outline": [[287.31,0.0],[306.509,283.481],[254.917,982.901],[187.788,981.582],[161.442,981.582],[83.495,983.118],[56.231,612.343],[0.0,269.491],[54.333,174.276],[64.439,16.308],[128.042,15.534],[137.564,15.299],[147.086,15.064],[189.076,11.69],[198.6,11.797],[208.125,11.903]],
+  "lines": [
+    {"lineIndex":0,"length":284.406,"location":"top-right","orientation":"vertical","start":{"x":287.31,"y":1034.56},"end":{"x":306.509,"y":751.08}},
+    {"lineIndex":1,"length":701.32,"location":"right","orientation":"vertical","start":{"x":306.509,"y":751.08},"end":{"x":254.917,"y":51.659}},
+    {"lineIndex":2,"length":67.142,"location":"bottom-right","orientation":"horizontal","start":{"x":254.917,"y":51.659},"end":{"x":187.788,"y":52.978}},
+    {"lineIndex":3,"length":26.347,"location":"bottom","orientation":"horizontal","start":{"x":187.788,"y":52.978},"end":{"x":161.442,"y":52.978}},
+    {"lineIndex":4,"length":77.962,"location":"bottom","orientation":"horizontal","start":{"x":161.442,"y":52.978},"end":{"x":83.495,"y":51.442}},
+    {"lineIndex":5,"length":371.776,"location":"bottom-left","orientation":"vertical","start":{"x":83.495,"y":51.442},"end":{"x":56.231,"y":422.217}},
+    {"lineIndex":6,"length":347.747,"location":"left","orientation":"vertical","start":{"x":56.231,"y":422.217},"end":{"x":-0.0,"y":765.069}},
+    {"lineIndex":7,"length":117.088,"location":"top-left","orientation":"diagonal","start":{"x":-0.0,"y":765.069},"end":{"x":54.333,"y":860.284}},
+    {"lineIndex":8,"length":158.292,"location":"top-left","orientation":"vertical","start":{"x":54.333,"y":860.284},"end":{"x":64.439,"y":1018.253}},
+    {"lineIndex":9,"length":63.623,"location":"top-left","orientation":"horizontal","start":{"x":64.439,"y":1018.253},"end":{"x":128.042,"y":1019.026}},
+    {"lineIndex":10,"length":9.525,"location":"top","orientation":"horizontal","start":{"x":128.042,"y":1019.026},"end":{"x":137.564,"y":1019.261}},
+    {"lineIndex":11,"length":9.525,"location":"top","orientation":"horizontal","start":{"x":137.564,"y":1019.261},"end":{"x":147.086,"y":1019.497}},
+    {"lineIndex":12,"length":42.134,"location":"top","orientation":"horizontal","start":{"x":147.086,"y":1019.497},"end":{"x":189.076,"y":1022.87}},
+    {"lineIndex":13,"length":9.525,"location":"top","orientation":"horizontal","start":{"x":189.076,"y":1022.87},"end":{"x":198.6,"y":1022.763}},
+    {"lineIndex":14,"length":9.525,"location":"top-right","orientation":"horizontal","start":{"x":198.6,"y":1022.763},"end":{"x":208.125,"y":1022.657}},
+    {"lineIndex":15,"length":80.097,"location":"top-right","orientation":"horizontal","start":{"x":208.125,"y":1022.657},"end":{"x":287.31,"y":1034.56}}
+  ]
+}
