@@ -154,3 +154,36 @@ Everything above is unverified until it has run against CLO once. That was
 true of the whole package this morning, and four bugs were waiting. Build a
 step, run it against a real garment, then write the test with the real
 numbers in it.
+
+## Status after the first full garment (4 December)
+
+A baggy, very-low-rise, barrel-leg jean with a twisted seam was built on
+CLO's women's trouser block through this server: width, ramped fullness,
+rise, barrel taper, twist, waistband, denim, pocket outlines and a yoke
+line. Verified on CLO 2026.2.180: `clo_plan_fit_change`, `clo_apply_plan`,
+`clo_checkpoint`, `clo_restore`, `clo_load_avatar`, `clo_simulate`,
+`clo_look`, `clo_set_fabric`, `clo_add_internal_shape`, and the rise and
+twist paths of `clo_plan_garment_change` (planned on the real garment; the
+twist itself was applied by hand before the tool existed).
+
+Known faults, in the order they should be fixed:
+
+1. **Seam pairing is inferred from line length and gets it wrong.** Any
+   two lines in a shared seam group within 1mm of each other are paired,
+   so on the edited jeans a crotch-curve segment paired with a hem segment
+   and blocked a valid rise-and-twist plan. CLO exposes no call saying
+   which line is sewn to which (`GetPatternInputInformation` lists lines
+   and points only). The fix is to match contiguous runs of lines per
+   sewing by total length, not single lines.
+2. **Internal lines do not follow outline edits.** Darts end up millimetres
+   from their notches, and pocket marks stay behind when the rise moves.
+   Nothing in the API moves or deletes an internal line.
+3. **Darts cannot be removed**, so a block with darts cannot become a true
+   jean, and a rise cannot be lowered by cutting the waist edge down.
+4. **Pockets are drawn outlines**, not sewn pieces, and carry no
+   topstitching.
+5. **The one-shot garment tool has no ramp**, so fullness that starts
+   below the waist needs `clo_plan_fit_change` called separately.
+6. **Restoring a checkpoint is not verified.** One restored state turned
+   out to hold damaged panels; a restore should read back and say what it
+   brought.
