@@ -121,7 +121,14 @@ first shows you what it would do — the width at several heights, before and
 after — and waits. Nothing has touched your file at that point.
 
 **It saves a restore point before every edit.** If you dislike the result, ask
-Claude to restore the checkpoint.
+Claude to restore the checkpoint. It also saves before opening anything into a
+project with unsaved changes — partly to protect the work, and partly because
+CLO puts up a modal save prompt in that case, and while that dialog is open
+CLO stops answering the connection entirely.
+
+**It keeps CLO's view on what it changed.** Anything that alters the scene is
+followed by a zoom-to-fit, because a pattern imported off-screen looks
+exactly like a pattern that failed to import.
 
 ## If something goes wrong
 
@@ -129,7 +136,7 @@ Claude to restore the checkpoint.
 |---|---|
 | Windows asks which app to open the `.mcpb` with | Nothing is registered for that file type. Install it from inside Claude Desktop instead — see step 1. |
 | "The CLO bridge is not running" | Usually you have reopened CLO and not clicked the plug-in yet: **Plugins → Plug-in → Claude Bridge**. If it is not in that menu at all, ask Claude to set up the bridge again. |
-| "CLO did not answer in 30s" | Something is waiting for a click inside CLO. Switch to CLO, close any dialog box, and try again. |
+| "CLO did not answer in 30s" | Something is waiting for a click inside CLO — usually a save prompt. Switch to CLO, answer it, and try again. Nothing here can dismiss it: while a dialog is open CLO ignores the connection completely. |
 | "This CLO build cannot do what that needs" | Your CLO is too old for pattern editing. Claude will tell you which version added what. CLO 2026.2 or newer is what you want. |
 | Claude says the edit did not land | CLO ignored it. Your file is untouched and the restore point is named in the reply. Nothing is broken. |
 | It refuses a change | It found a real problem — a seam that would not close, or more width taken out than the piece has. Ask it to explain. |

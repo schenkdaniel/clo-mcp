@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import pytest
 from fixtures import LEG_POINTS, _SPANS, OUTSEAM, HEM, INSEAM, WAIST
 
-from clo_mcp.client import BridgeClient
+from clo_mcp.client import BridgeClient, BridgeError
 from clo_mcp.geometry import Pt, polyline_length
 from clo_mcp.operations import Session
 
@@ -30,7 +30,8 @@ V11_SURFACE = {
     ],
     "export_api": ["ExportZPrjW", "ExportThumbnail3D", "ExportThumbnail2D"],
     "import_api": ["ImportFileW"],
-    "utility_api": ["Simulate", "GetCLOVersion"],
+    "utility_api": ["Simulate", "GetCLOVersion", "SetZoomView",
+                    "CheckZPRJForUnsavedChanges"],
 }
 
 
@@ -49,6 +50,8 @@ class FakeClo(BridgeClient):
         self.names = {0: "Trouser_Front_L", 1: "Trouser_Back_L"}
         self.simulated = 0
         self.written = []
+        self.zoomed = 0
+        self.dirty = False
 
     # -- transport --------------------------------------------------------
 
@@ -63,8 +66,15 @@ class FakeClo(BridgeClient):
             return {"version": self.version, "surface": self.surface,
                     "function_count": sum(len(v) for v in self.surface.values())}
         if op == "call":
-            return self._dispatch(params["module"], params["function"],
-                                  params.get("args") or [])
+            try:
+                return self._dispatch(params["module"], params["function"],
+                                      params.get("args") or [])
+            except Exception as exc:
+                # The real bridge returns {"ok": false, "error": "..."} and
+                # the client turns that into a BridgeError. A fake that
+                # raises the original exception type lets code pass here
+                # that would fail against CLO.
+                raise BridgeError(f"{type(exc).__name__}: {exc}") from exc
         if op == "batch":
             out = []
             for i, c in enumerate(params.get("calls") or []):
@@ -110,7 +120,30 @@ class FakeClo(BridgeClient):
                  "arrangementPosition": "leg_front", "patternPosition": "front"}
                 for i in sorted(self.outlines)
             ]})
-        if fn in ("ExportZPrjW", "ExportThumbnail3D", "ExportThumbnail2D"):
+        if fn == "ExportZPrjW":
+            # Real CLO 2026.2 signature: (path, bCreateThumbnail). Passing
+            # the path alone raises TypeError, which once cost every edit
+            # its restore point. The fake enforces it so the suite catches
+            # that rather than the user.
+            if len(args) != 2:
+                raise TypeError(
+                    "ExportZPrjW(): incompatible function arguments. The "
+                    "following argument types are supported:\n    1. "
+                    "(_filePath: str, _bCreateThumbnail: bool) -> str"
+                )
+            self.dirty = False
+            path = args[0]
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(b"fake")
+            self.written.append(path)
+            return path
+        if fn == "CheckZPRJForUnsavedChanges":
+            return self.dirty
+        if fn == "SetZoomView":
+            self.zoomed += 1
+            return None
+        if fn in ("ExportThumbnail3D", "ExportThumbnail2D"):
             path = args[0]
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "wb") as fh:
@@ -677,3 +710,111 @@ def test_setup_tells_the_user_it_only_needs_one_click(tmp_path, monkeypatch):
     assert any("Claude Bridge" in s for s in out["steps"])
     # The distinction that caused the confusion in the first place.
     assert "does not run the script by itself" in out["note"]
+
+
+# ---- signatures, dirty documents, and keeping the view in sync -----------
+
+def test_checkpoint_passes_the_thumbnail_flag(session):
+    """CLO's ExportZPrjW wants (path, bCreateThumbnail).
+
+    Calling it with the path alone raises TypeError, which meant every
+    restore point silently failed -- the one safeguard every edit leans on.
+    """
+    cp = session.save_checkpoint("sig")
+    assert cp["exists"] is True
+    assert cp["clears_unsaved_flag"] is True
+
+
+def test_call_variants_tries_the_next_shape(session):
+    calls = []
+    real = session.client._dispatch
+
+    def dispatch(mod, fn, args):
+        calls.append(len(args))
+        if fn == "Simulate" and len(args) != 2:
+            raise TypeError("incompatible function arguments")
+        return None
+
+    session.client._dispatch = dispatch
+    session._call_variants("utility_api", "Simulate", (), (1,), (1, 2))
+    assert calls == [0, 1, 2], "should try each shape in order"
+    session.client._dispatch = real
+
+
+def test_call_variants_gives_up_with_a_useful_message(session):
+    def dispatch(mod, fn, args):
+        raise TypeError("incompatible function arguments")
+    session.client._dispatch = dispatch
+    with pytest.raises(Exception, match="no known argument shape fits"):
+        session._call_variants("utility_api", "Nope", (), (1,))
+
+
+def test_real_errors_are_not_swallowed_by_the_variant_search(session):
+    def dispatch(mod, fn, args):
+        raise RuntimeError("CLO is on fire")
+    session.client._dispatch = dispatch
+    with pytest.raises(Exception, match="on fire"):
+        session._call_variants("utility_api", "Simulate", (), (1,))
+
+
+def test_a_dirty_document_is_saved_before_opening_anything(tmp_path, monkeypatch):
+    """An import against unsaved changes makes CLO show a modal save prompt,
+    and while that is up CLO stops answering the bridge entirely. Saving
+    first avoids the prompt and protects the work in one move."""
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    root = _fake_assets(tmp_path)
+    client = FakeClo()
+    client.dirty = True
+    client.surface["utility_api"] = sorted(
+        client.surface["utility_api"] + ["GetCLOAssetFolderPath"])
+    real = client._dispatch
+    monkeypatch.setattr(
+        client, "_dispatch",
+        lambda mod, fn, args: str(root) if fn == "GetCLOAssetFolderPath"
+        else real(mod, fn, args))
+
+    s = Session(client=client)
+    out = s.open_library_item("Single_Breasted")
+    assert out["opened"] is True
+    assert out["saved_first"] is True
+    assert out["checkpoint"]["exists"] is True
+    assert client.dirty is False, "saving should have cleared the flag"
+
+
+def test_a_clean_document_is_opened_without_a_needless_save(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    root = _fake_assets(tmp_path)
+    client = FakeClo()
+    client.dirty = False
+    client.surface["utility_api"] = sorted(
+        client.surface["utility_api"] + ["GetCLOAssetFolderPath"])
+    real = client._dispatch
+    monkeypatch.setattr(
+        client, "_dispatch",
+        lambda mod, fn, args: str(root) if fn == "GetCLOAssetFolderPath"
+        else real(mod, fn, args))
+    out = Session(client=client).open_library_item("Single_Breasted")
+    assert "saved_first" not in out
+    assert client.written == [], "nothing should have been saved"
+
+
+def test_the_view_is_fitted_after_the_scene_changes(session):
+    """Work the user cannot see may as well not have happened: a pattern
+    imported off-screen looks exactly like one that failed to import."""
+    before = session.client.zoomed
+    plan = session.plan_fit_change([0, 1], -20.0)
+    out = session.apply_plan(plan["plan_id"], simulate=False, look=False)
+    assert out["applied"] is True
+    assert out["view_fitted"] is True
+    assert session.client.zoomed > before
+
+
+def test_is_dirty_reports_none_when_the_build_cannot_tell(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    surface = dict(V11_SURFACE)
+    surface["utility_api"] = [f for f in V11_SURFACE["utility_api"]
+                              if f != "CheckZPRJForUnsavedChanges"]
+    assert Session(client=FakeClo(surface=surface)).is_dirty() is None

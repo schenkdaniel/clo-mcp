@@ -39,6 +39,26 @@ conversational fit changes.
 
 ## Traps
 
+**Signatures are not what you would guess, and getting one wrong is silent
+until it is loud.** `ExportZPrjW` takes `(path, bCreateThumbnail)`, not
+`(path)`; the one-argument call raises TypeError. That is how every restore
+point in this package failed until a real CLO was put in front of it. There
+is no `GetCLOVersion` either -- the version comes from `GetMajorVersion`,
+`GetMinorVersion` and `GetPatchVersion`. Read `__doc__` off the bound
+function before trusting an arity: CLO fills it in with the real signature.
+
+**`GetPatternLineInfo` and `GetPatternOutlinePoints` use different y axes.**
+Measured on CLO 2026.2.180: the x values agree exactly, but line coordinates
+are mirrored against a per-piece constant, `y_line = C - y_outline`. Matching
+a line endpoint to an outline vertex by proximity therefore matches on x
+alone and produces nonsense. The two lists are in the same order, so line `i`
+runs from outline point `i` to `i+1`, which is the mapping to use.
+
+**`CheckZPRJForUnsavedChanges`** tells you whether the document is dirty.
+Worth calling before any import: CLO shows a modal save prompt on a dirty
+document, and a modal dialog stops the bridge dead. Saving with `ExportZPrjW`
+clears the flag, so a checkpoint doubles as dialog avoidance.
+
 **Silent failures.** Several setters return `None` whether they worked or not.
 `SetPatternPieceFabricIndex` is the usual example; `SetFabricInformationW`
 silently ignores `Weight` and `Thickness`. Read values back; never trust a

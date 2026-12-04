@@ -211,6 +211,71 @@ class Session:
 
         return read_scene(self.client, self.caps(), indices)
 
+    def _call_variants(self, module: str, fn: str, *arg_sets, timeout: float = LONG_TIMEOUT):
+        """Call a CLO function, trying each argument shape until one fits.
+
+        CLO's signatures are not what the docs imply -- ExportZPrjW wants
+        (path, bCreateThumbnail), not (path) -- and a wrong arity fails with
+        a TypeError rather than anything recoverable. Rather than hard-code a
+        guess per build, try the shapes we know and keep the first that works.
+        """
+        last: Exception | None = None
+        for args in arg_sets:
+            try:
+                return self.client.call(module, fn, *args, timeout=timeout)
+            except BridgeError as exc:
+                if "incompatible function arguments" not in str(exc):
+                    raise
+                last = exc
+        raise BridgeError(
+            f"no known argument shape fits {module}.{fn} in this CLO build. "
+            f"Last error: {last}"
+        )
+
+    def is_dirty(self) -> bool | None:
+        """Whether the open project has unsaved changes.
+
+        Worth knowing before an import: CLO puts up a modal save prompt when
+        the document is dirty, and while that dialog is open CLO stops
+        servicing the bridge entirely, so every subsequent call just times
+        out. None means this build cannot tell us.
+        """
+        if "CheckZPRJForUnsavedChanges" not in self.caps().surface.get("utility_api", []):
+            return None
+        try:
+            return bool(self.client.call("utility_api", "CheckZPRJForUnsavedChanges"))
+        except BridgeError:
+            return None
+
+    def fit_view(self) -> bool:
+        """Zoom CLO's 3D view to everything, so the user can see the result.
+
+        Called after anything that changes the scene. Work the user cannot
+        see may as well not have happened, and a pattern imported off-screen
+        looks exactly like a pattern that failed to import.
+        """
+        if "SetZoomView" not in self.caps().surface.get("utility_api", []):
+            return False
+        try:
+            self.client.call("utility_api", "SetZoomView")
+            return True
+        except BridgeError:
+            return False
+
+    def _settle_before_opening(self, label: str) -> dict[str, Any] | None:
+        """Save first if the document is dirty, so no modal prompt appears."""
+        if self.is_dirty() is not True:
+            return None
+        try:
+            saved = self.save_checkpoint(label)
+        except (BridgeError, RuntimeError) as exc:
+            return {"saved_first": False, "warning": (
+                f"the open project has unsaved changes and could not be saved "
+                f"automatically ({exc}). CLO will put up a save prompt, which "
+                "blocks this connection until you answer it in CLO."
+            )}
+        return {"saved_first": True, "checkpoint": saved}
+
     def _stash(self, plan: EditPlan, context: dict) -> str:
         raw = plan_to_dict(plan)
         key = hashlib.sha256(
@@ -429,18 +494,24 @@ class Session:
             }
 
         chosen = hits[0]
+        settled = self._settle_before_opening(f"before-opening-{chosen['name']}")
         for module, fn in (("import_api", "ImportFileW"),
                            ("import_api", "ImportFile")):
             if fn in self.caps().surface.get(module, []):
-                self.client.call(module, fn, chosen["path"], timeout=LONG_TIMEOUT)
-                return {
+                self._call_variants(module, fn, (chosen["path"],),
+                                    (chosen["path"], False))
+                out: dict[str, Any] = {
                     "opened": True,
                     "name": chosen["name"],
                     "path": chosen["path"],
                     "via": f"{module}.{fn}",
+                    "view_fitted": self.fit_view(),
                     "note": "read it with clo_scene before editing; the piece "
                             "indices are what the fit tools work against",
                 }
+                if settled:
+                    out.update(settled)
+                return out
         raise RuntimeError(
             "no file-open function in this CLO build; open it by hand: "
             + chosen["path"]
@@ -844,6 +915,7 @@ class Session:
             made[name] = int(index) if isinstance(index, int) else -1
         out["created"] = True
         out["piece_indices"] = made
+        out["view_fitted"] = self.fit_view()
 
         if self.caps().has("sew"):
             module, fn = self.caps().resolve("sew")
@@ -931,6 +1003,7 @@ class Session:
             )
             return out
 
+        out["view_fitted"] = self.fit_view()
         if simulate and self.caps().has("simulate"):
             out["simulation"] = self.simulate()
         if look and self.caps().has("look"):
@@ -950,18 +1023,27 @@ class Session:
         os.makedirs(CHECKPOINT_DIR, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         safe = "".join(c for c in label if c.isalnum() or c in "-_") or "checkpoint"
-        path = os.path.join(CHECKPOINT_DIR, f"{stamp}-{safe}.zprj")
-        self.client.call(module, fn, path, timeout=LONG_TIMEOUT)
+        path = os.path.join(CHECKPOINT_DIR, f"{stamp}-{safe}.zprj").replace("\\", "/")
+        # ExportZPrjW takes (path, bCreateThumbnail). Verified on CLO
+        # 2026.2.180, where passing the path alone raises TypeError -- which
+        # silently cost every edit its restore point until it was caught.
+        self._call_variants(module, fn, (path, False), (path,))
         return {"path": path, "via": f"{module}.{fn}",
-                "exists": os.path.exists(path)}
+                "exists": os.path.exists(path),
+                "clears_unsaved_flag": True}
 
     def restore(self, path: str) -> dict[str, Any]:
         """Reopen a checkpoint. Replaces the current scene."""
+        settled = self._settle_before_opening("before-restore")
         for module, fn in (("import_api", "ImportFileW"),
                            ("import_api", "ImportFile")):
             if fn in self.caps().surface.get(module, []):
-                self.client.call(module, fn, path, timeout=LONG_TIMEOUT)
-                return {"restored": path, "via": f"{module}.{fn}"}
+                self._call_variants(module, fn, (path,), (path, False))
+                out = {"restored": path, "via": f"{module}.{fn}",
+                       "view_fitted": self.fit_view()}
+                if settled:
+                    out.update(settled)
+                return out
         raise RuntimeError(
             "no file-open function is available in this CLO build; open the "
             f"checkpoint by hand: {path}"
@@ -979,6 +1061,7 @@ class Session:
                 self.client.call(module, fn, timeout=LONG_TIMEOUT)
             else:
                 raise
+        self.fit_view()
         return {
             "ran": True,
             "via": f"{module}.{fn}",
