@@ -59,6 +59,7 @@ class FakeClo(BridgeClient):
         self.sim_steps_total = 0
         self.sim_step_sizes = []
         self.asset_root = None
+        self.y_flip = None
         self.avatar_loaded = None
         # A healthy bridge by default: a real OS timer, ticking on its own.
         self.backend = "win32-message-window"
@@ -250,6 +251,14 @@ class FakeClo(BridgeClient):
             return True
         raise AssertionError(f"fake has no behaviour for {fn}")
 
+    def _flip(self, y):
+        """CLO's line API mirrors y about a per-piece constant.
+
+        None keeps the old shared-frame behaviour for tests that predate
+        this; a number models a real CLO build.
+        """
+        return y if self.y_flip is None else self.y_flip - y
+
     def _line_info(self, index):
         pts = [Pt(x, y) for x, y in self.outlines[index]]
         names = {OUTSEAM: "outseam", HEM: "hem", INSEAM: "inseam", WAIST: "waist"}
@@ -261,9 +270,10 @@ class FakeClo(BridgeClient):
                 "length": polyline_length(span),
                 "orientation": "vertical" if key in (OUTSEAM, INSEAM) else "horizontal",
                 "location": names[key],
-                "start": {"x": span[0].x, "y": span[0].y},
-                "end": {"x": span[-1].x, "y": span[-1].y},
-                "mid": {"x": span[len(span) // 2].x, "y": span[len(span) // 2].y},
+                "start": {"x": span[0].x, "y": self._flip(span[0].y)},
+                "end": {"x": span[-1].x, "y": self._flip(span[-1].y)},
+                "mid": {"x": span[len(span) // 2].x,
+                        "y": self._flip(span[len(span) // 2].y)},
             })
         return json.dumps({"lineCount": len(lines), "lines": lines})
 
@@ -273,7 +283,12 @@ class FakeClo(BridgeClient):
         for m in moves:
             pi, pt = int(m["pattern"]), int(m["point"])
             if not self.ignore_moves:
-                self.outlines[pi][pt] = [float(m["x"]), float(m["y"])]
+                # MovePatternPoint takes y in the mirrored frame, so a
+                # caller that sends the wanted y straight through lands the
+                # point at C - y. Modelling that is the only way a test can
+                # notice.
+                self.outlines[pi][pt] = [float(m["x"]),
+                                         self._flip(float(m["y"]))]
             applied += 1
             if pi not in touched:
                 touched.append(pi)
@@ -1360,3 +1375,74 @@ def test_timer_health_is_honest_about_an_older_plugin():
     out = Session(client=clo).timer_health()
 
     assert out["known"] is False
+
+
+# ---------------------------------------------------------------------------
+# The y frame on the WRITE path
+#
+# GetPatternOutlinePoints and MovePatternPoint do not share a y axis. The
+# read-side mismatch was found and fixed in the morning; the write side was
+# never checked, so every point edit this package made mirrored the point
+# about a per-piece constant. Against a real CLO block that turned a
+# widening into a self-intersecting outline.
+# ---------------------------------------------------------------------------
+
+def test_a_move_lands_where_the_plan_asked_when_clo_mirrors_y(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+
+    clo = FakeClo()
+    clo.y_flip = 1034.56          # the constant measured on CLO 2026.2.180
+    s = Session(client=clo)
+
+    before = [list(p) for p in clo.outlines[0]]
+    plan = s.plan_fit_change(pieces=[0], delta_mm=-20.0)
+    assert plan["safe_to_apply"], plan.get("violations")
+    out = s.apply_plan(plan["plan_id"], simulate=False, look=False)
+
+    assert out["applied"] is True, out.get("verification")
+    after = clo.outlines[0]
+    # Nothing may have been mirrored: a flipped point shows up as a huge
+    # y change on an edit that only moved x.
+    for i, (b, a) in enumerate(zip(before, after)):
+        assert abs(a[1] - b[1]) < 1.0, (
+            "point %d moved in y by %.1f mm on a width-only edit"
+            % (i, a[1] - b[1]))
+
+
+def test_the_same_edit_is_unmirrored_when_the_axes_agree(tmp_path, monkeypatch):
+    """A build whose frames match must not have the correction applied."""
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+
+    clo = FakeClo()
+    clo.y_flip = None
+    s = Session(client=clo)
+
+    before = [list(p) for p in clo.outlines[0]]
+    plan = s.plan_fit_change(pieces=[0], delta_mm=-20.0)
+    out = s.apply_plan(plan["plan_id"], simulate=False, look=False)
+
+    assert out["applied"] is True
+    for b, a in zip(before, clo.outlines[0]):
+        assert abs(a[1] - b[1]) < 1.0
+
+
+def test_writing_is_refused_when_the_y_frame_cannot_be_determined(tmp_path, monkeypatch):
+    """Guessing the frame corrupts geometry silently, so refuse instead."""
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+
+    clo = FakeClo()
+    clo.y_flip = 1034.56
+    s = Session(client=clo)
+    plan = s.plan_fit_change(pieces=[0], delta_mm=-20.0)
+
+    # A build that reports no line endpoints leaves nothing to derive from.
+    real = clo._line_info
+    clo._line_info = lambda i: json.dumps({"lineCount": 0, "lines": []})
+    out = s.apply_plan(plan["plan_id"], simulate=False, look=False)
+    clo._line_info = real
+
+    assert out["applied"] is False
+    assert "y frame" in out["reason"]

@@ -1226,11 +1226,53 @@ class Session:
         if checkpoint:
             out["checkpoint"] = self.save_checkpoint(f"before-{plan_id}")
 
-        moves = [
-            {"pattern": m.piece_index, "point": m.point_index,
-             "x": m.after.x, "y": m.after.y}
-            for m in plan.moves
-        ]
+        # MovePatternPoint does not take the same y that
+        # GetPatternOutlinePoints returns. Measured on CLO 2026.2.180 by
+        # feeding a sweep of values and reading each back: the response is
+        # exactly y_out = C - y_fed, slope -1, with x passing through
+        # untouched. C is the same per-piece constant the line and outline
+        # APIs already disagree by, so the read-side fix and this one share
+        # it. Writing the wanted y straight through mirrors every point
+        # about C, which turns a widening into a shredded outline and makes
+        # CLO complain that the pattern self-intersects.
+        moves = []
+        unknown_frame = []
+        for m in plan.moves:
+            try:
+                piece = before.by_index(m.piece_index)
+            except (KeyError, ValueError, IndexError):
+                piece = None
+            # y_flip_constant() answers None both for "the axes agree" and
+            # for "there is no line data to tell from". Those need opposite
+            # treatment, so check for the evidence separately.
+            has_evidence = bool(
+                piece is not None
+                and [pt for ln in piece.lines for pt in (ln.start, ln.end)
+                     if pt is not None]
+            )
+            if not has_evidence:
+                unknown_frame.append(m.piece_index)
+                continue
+            flip = piece.y_flip_constant()
+            y = m.after.y if flip is None else flip - m.after.y
+            moves.append({
+                "pattern": m.piece_index, "point": m.point_index,
+                "x": m.after.x, "y": y,
+            })
+        if unknown_frame:
+            # Guessing here corrupts geometry silently, so refuse instead.
+            return {
+                "applied": False,
+                "reason": (
+                    "cannot tell which y frame CLO wants for piece(s) "
+                    + ", ".join(str(i) for i in sorted(set(unknown_frame)))
+                    + ". MovePatternPoint mirrors y about a per-piece "
+                    "constant, and that constant could not be derived from "
+                    "this piece's line data, so writing would move points to "
+                    "the wrong height. Nothing was changed."
+                ),
+                "checkpoint": out.get("checkpoint"),
+            }
         result = self.client.request("move_points", {"moves": moves},
                                      timeout=LONG_TIMEOUT)
         out["moves_requested"] = result.get("requested")

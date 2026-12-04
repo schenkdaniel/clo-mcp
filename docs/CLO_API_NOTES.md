@@ -224,3 +224,50 @@ that procedure, which Qt's pump does deliver.
   a tick counter, and `clo_timer_health` reads it twice: if it only advances
   by the number of requests made, nothing is firing on its own.
 - Ask what state something is in before theorising about why it is in it.
+
+## MovePatternPoint takes y in the mirrored frame
+
+The read-side y mismatch is recorded above. The write side has it too, and
+that was missed for a day because nothing tested it against real CLO.
+
+Measured on 2026.2.180 by feeding a sweep into `MovePatternPoint(0, 1, x, y)`
+and reading the point back each time:
+
+| fed y | resulting y |
+|---|---|
+| 0 | 1034.56 |
+| 100 | 934.56 |
+| 200 | 834.56 |
+| 400 | 634.56 |
+| 800 | 234.56 |
+
+Exactly `y_out = C - y_fed`, slope -1. x passes through untouched, as on the
+read side. C here is 1034.56, the same per-piece constant the line and
+outline APIs disagree by, so one constant serves both directions.
+
+Writing the wanted y straight through therefore mirrors every point about
+C. On a trouser block that turns a widening into a shredded outline and
+CLO raises "Pattern outlines and/or holes are intersecting". It is not a
+subtle wrongness: a 283mm point lands at 751mm.
+
+`MovePatternPoint(_patternIndex: int, _pointIndex: int, _x: float, _y: float)`
+— four plain floats. It does not take a `CloApiPoint`, and there is no
+fifth argument.
+
+### Pieces are linked, but moves are not mirrored across the link
+
+`GetLinkedPatternIndex` reports the mirror twin of each panel: on the
+women's trouser block, 0 <-> 1 and 2 <-> 3, with the waistband unlinked.
+It is tempting to conclude that CLO propagates a point move to the twin.
+It does not — moving one point on piece 0 left piece 1 untouched. Any
+symmetry between panels after an edit comes from this package planning the
+mirrored move itself, not from CLO.
+
+Worth knowing before planning: the link exists and may matter for other
+operations, but it is not a double-apply hazard for point moves.
+
+### The rule this repeats
+
+A read path and its write path are different code and need separate
+evidence. Fixing one and assuming the other is the same mistake as trusting
+a fake: both let a confident wrong answer through.
