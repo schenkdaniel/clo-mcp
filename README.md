@@ -69,7 +69,29 @@ machine.
 claude mcp add clo3d -- clo-mcp
 ```
 
-**Claude Desktop:** Settings -> Developer -> Edit Config, then add:
+**Claude Desktop:** Settings -> Developer -> Edit Config, then add this and
+restart Claude Desktop.
+
+Find your interpreter first:
+
+```cmd
+python -c "import sys; print(sys.executable)"
+```
+
+```json
+{
+  "mcpServers": {
+    "clo3d": {
+      "command": "C:\\full\\path\\to\\python.exe",
+      "args": ["-m", "clo_mcp.server"]
+    }
+  }
+}
+```
+
+This form is the one to prefer: it has no dependency on PATH, which is where
+Windows setups usually come unstuck. `pip install -e .` also creates a
+`clo-mcp.exe` if you would rather point straight at that --
 
 ```json
 {
@@ -81,21 +103,20 @@ claude mcp add clo3d -- clo-mcp
 }
 ```
 
-Use the full path to the `clo-mcp.exe` that `pip install -e .` created in
-whichever environment you installed into (`where clo-mcp` will tell you).
-Restart Claude Desktop afterwards. If you would rather not depend on the
-entry point:
+-- and `where clo-mcp` will find it. If that prints nothing, its Scripts
+folder is not on your PATH, so use the `python -m` form above rather than
+fixing PATH.
 
-```json
-{
-  "mcpServers": {
-    "clo3d": {
-      "command": "C:\\Path\\To\\python.exe",
-      "args": ["-m", "clo_mcp.server"]
-    }
-  }
-}
+Either way, check the server starts before wiring it in:
+
+```cmd
+python -m clo_mcp.server
 ```
+
+It should sit there silently, which is correct -- it is an stdio server
+waiting for a client. `ModuleNotFoundError: mcp` means the install did not
+take; `ModuleNotFoundError: clo_mcp` means you are in the wrong Python.
+Ctrl-C to quit.
 
 **Not claude.ai.** Custom connectors on the website are brokered from
 Anthropic's cloud and need a public HTTPS URL on port 443. This server has to
