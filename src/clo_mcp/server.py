@@ -1,0 +1,174 @@
+"""MCP entry point.
+
+A thin registration shell: every tool here forwards straight to
+:mod:`clo_mcp.operations`, which is where the behaviour and the tests live.
+Keeping them apart means the logic can be changed and tested without CLO or
+the MCP SDK present.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Sequence
+
+from mcp.server.fastmcp import FastMCP
+
+from .client import BridgeError
+from .operations import Session
+
+mcp = FastMCP("clo-mcp")
+session = Session()
+
+
+def _guard(fn, *args, **kwargs) -> Any:
+    """Turn internal failures into something a model can act on."""
+    try:
+        return fn(*args, **kwargs)
+    except BridgeError as exc:
+        return {"error": "bridge", "detail": str(exc)}
+    except (RuntimeError, ValueError, KeyError, IndexError) as exc:
+        return {"error": type(exc).__name__, "detail": str(exc)}
+
+
+@mcp.tool()
+def clo_status() -> Any:
+    """Check the CLO bridge and report what this CLO build can and cannot do.
+
+    Call this first in a session. It names any missing API functions and the
+    CLO release that introduced them, so a capability gap is obvious rather
+    than showing up later as a confusing failure.
+    """
+    return _guard(session.status)
+
+
+@mcp.tool()
+def clo_scene(detail: bool = False) -> Any:
+    """List the pattern pieces in the open project.
+
+    Each piece comes with its index, name, body region and semantic label
+    where CLO can supply them, its point count, its extent in millimetres and
+    its seam groups. Set detail to include every line with its length, which
+    is what you need to identify a particular seam.
+    """
+    return _guard(session.scene, detail=detail)
+
+
+@mcp.tool()
+def clo_measure(piece: int, at_heights: list[float] | None = None) -> Any:
+    """Measure one piece: its width at a series of heights, and every seam length.
+
+    Use this before planning a fit change, to see where a piece is actually
+    too wide and to pick the heights an edit should ramp between.
+    """
+    return _guard(session.measure, piece, at_heights)
+
+
+@mcp.tool()
+def clo_plan_fit_change(
+    pieces: list[int],
+    delta_mm: float,
+    measurement: str = "circumference",
+    start_y: float | None = None,
+    full_y: float | None = None,
+    sides: str = "both",
+) -> Any:
+    """Propose a width change and check it. Changes nothing in CLO.
+
+    delta_mm is negative to take width out. With measurement="circumference"
+    the change is divided between the panels you list, because a leg's
+    circumference is the sum of the panels wrapping it, so pass every panel of
+    that tube. With measurement="piece_width" each piece changes by the full
+    amount.
+
+    start_y and full_y ramp the change: nothing above start_y moves and the
+    full change applies at and below full_y. That is how you slim a leg
+    without touching the hip.
+
+    Returns a plan_id, the predicted width at several heights before and
+    after, and any invariant violations. Review those, then call
+    clo_apply_plan. A plan that would unmatch a seam, turn a piece inside out
+    or exhaust its width comes back with safe_to_apply false.
+    """
+    return _guard(
+        session.plan_fit_change, pieces, delta_mm,
+        measurement=measurement, start_y=start_y, full_y=full_y, sides=sides,
+    )
+
+
+@mcp.tool()
+def clo_apply_plan(
+    plan_id: str, checkpoint: bool = True, simulate: bool = True, look: bool = True,
+) -> Any:
+    """Commit a plan from clo_plan_fit_change, then verify it actually landed.
+
+    Saves a restore point first, re-checks the plan against freshly read
+    geometry, applies the moves, reads the geometry back and confirms every
+    point moved where it should. CLO's setters often report nothing on
+    failure, so this verification is the only real confirmation.
+    """
+    return _guard(
+        session.apply_plan, plan_id,
+        checkpoint=checkpoint, simulate=simulate, look=look,
+    )
+
+
+@mcp.tool()
+def clo_checkpoint(label: str = "") -> Any:
+    """Save a restore point of the current project.
+
+    Worth doing before anything irreversible: CLO's API has no undo to rely
+    on, so a saved file is the only way back.
+    """
+    return _guard(session.save_checkpoint, label)
+
+
+@mcp.tool()
+def clo_restore(path: str) -> Any:
+    """Reopen a checkpoint, replacing the current scene."""
+    return _guard(session.restore, path)
+
+
+@mcp.tool()
+def clo_simulate(steps: int | None = None) -> Any:
+    """Run the cloth simulation."""
+    return _guard(session.simulate, steps)
+
+
+@mcp.tool()
+def clo_look(views: list[str] | None = None) -> Any:
+    """Snapshot CLO's 3D and 2D windows and return the image paths.
+
+    Use this to see the result of an edit. Pass ["3d"] or ["2d"] for one view.
+    """
+    return _guard(session.look, tuple(views) if views else ("3d", "2d"))
+
+
+@mcp.tool()
+def clo_api_search(query: str, limit: int = 40) -> Any:
+    """Search the CLO API functions this build actually has.
+
+    CLO's published docs do not match every shipped binary, so search here
+    rather than working from the documentation before calling clo_run_python.
+    """
+    return _guard(session.api_search, query, limit)
+
+
+@mcp.tool()
+def clo_run_python(source: str) -> Any:
+    """Run Python inside CLO with the API modules already imported.
+
+    The escape hatch for anything the tools above do not cover. Assign to
+    `result` to return a value. Coordinates are millimetres, y up, in the
+    pattern piece's own frame.
+
+    This bypasses every safety check in this package, so for geometry edits
+    prefer clo_plan_fit_change, which will not let you unmatch a seam.
+    """
+    return _guard(session.run_python, source)
+
+
+def main() -> None:
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,391 @@
+"""End-to-end tests through the whole stack against a fake CLO.
+
+Covers probe -> capabilities -> scene read -> plan -> check -> apply ->
+read-back -> verify, which is the path a real fit change takes.
+"""
+
+import json
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+import pytest
+from fixtures import LEG_POINTS, _SPANS, OUTSEAM, HEM, INSEAM, WAIST
+
+from clo_mcp.client import BridgeClient
+from clo_mcp.geometry import Pt, polyline_length
+from clo_mcp.operations import Session
+
+V11_SURFACE = {
+    "pattern_api": [
+        "GetPatternCount", "GetPatternOutlinePoints", "GetPatternLineInfo",
+        "GetPatternOnBodyDetails", "MovePatternPoint", "GetPatternPieceName",
+        "GetPatternPieceFabricIndex", "GetSeamlinePairGroupListInPattern",
+        "SetPatternPointsGradingPositionOffsets",
+        "GetPatternGroupsBySeamlineConnectivity",
+    ],
+    "export_api": ["ExportZPrjW", "ExportThumbnail3D", "ExportThumbnail2D"],
+    "import_api": ["ImportFileW"],
+    "utility_api": ["Simulate", "GetCLOVersion"],
+}
+
+
+class FakeClo(BridgeClient):
+    """A CLO stand-in: two trouser panels, sewn, editable."""
+
+    def __init__(self, surface=None, ignore_moves=False, version="11.0.1"):
+        super().__init__(state_file="(fake)")
+        self.surface = {k: sorted(v) for k, v in (surface or V11_SURFACE).items()}
+        self.ignore_moves = ignore_moves
+        self.version = version
+        self.outlines = {
+            0: [[float(x), float(y)] for x, y in LEG_POINTS],
+            1: [[float(x), float(y)] for x, y in LEG_POINTS],
+        }
+        self.names = {0: "Trouser_Front_L", 1: "Trouser_Back_L"}
+        self.simulated = 0
+        self.written = []
+
+    # -- transport --------------------------------------------------------
+
+    def available(self):
+        return True
+
+    def request(self, op, params=None, timeout=None):
+        params = params or {}
+        if op == "ping":
+            return {"protocol": 2, "modules": sorted(self.surface)}
+        if op == "probe":
+            return {"version": self.version, "surface": self.surface,
+                    "function_count": sum(len(v) for v in self.surface.values())}
+        if op == "call":
+            return self._dispatch(params["module"], params["function"],
+                                  params.get("args") or [])
+        if op == "batch":
+            out = []
+            for i, c in enumerate(params.get("calls") or []):
+                try:
+                    out.append({"i": i, "ok": True, "result": self._dispatch(
+                        c["module"], c["function"], c.get("args") or [])})
+                except Exception as exc:
+                    out.append({"i": i, "ok": False, "error": str(exc)})
+                    if params.get("stop_on_error", True):
+                        break
+            return {"results": out, "completed": len(out),
+                    "requested": len(params.get("calls") or [])}
+        if op == "move_points":
+            return self._move(params.get("moves") or [])
+        raise AssertionError(f"unexpected op {op}")
+
+    # -- the fake API -----------------------------------------------------
+
+    def _have(self, module, fn):
+        return fn in self.surface.get(module, [])
+
+    def _dispatch(self, module, fn, args):
+        if not self._have(module, fn):
+            raise RuntimeError(f"{module}.{fn} does not exist in this build")
+        if fn == "GetPatternCount":
+            return len(self.outlines)
+        if fn == "GetCLOVersion":
+            return self.version
+        if fn == "GetPatternOutlinePoints":
+            return [list(p) for p in self.outlines[int(args[0])]]
+        if fn == "GetPatternPieceName":
+            return self.names[int(args[0])]
+        if fn == "GetPatternPieceFabricIndex":
+            return 0
+        if fn == "GetSeamlinePairGroupListInPattern":
+            return [1, 2]
+        if fn == "GetPatternLineInfo":
+            return self._line_info(int(args[0]))
+        if fn == "GetPatternOnBodyDetails":
+            return json.dumps({"upperBody": [], "lowerBody": [
+                {"patternName": self.names[i], "patternIndex": i,
+                 "semanticLabel": "trouser_leg", "bodyRegion": "lowerBody",
+                 "arrangementPosition": "leg_front", "patternPosition": "front"}
+                for i in sorted(self.outlines)
+            ]})
+        if fn in ("ExportZPrjW", "ExportThumbnail3D", "ExportThumbnail2D"):
+            path = args[0]
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(b"fake")
+            self.written.append(path)
+            return path
+        if fn == "Simulate":
+            self.simulated += 1
+            return None
+        if fn == "ImportFileW":
+            return True
+        raise AssertionError(f"fake has no behaviour for {fn}")
+
+    def _line_info(self, index):
+        pts = [Pt(x, y) for x, y in self.outlines[index]]
+        names = {OUTSEAM: "outseam", HEM: "hem", INSEAM: "inseam", WAIST: "waist"}
+        lines = []
+        for key in sorted(_SPANS):
+            span = [pts[i] for i in _SPANS[key]]
+            lines.append({
+                "lineIndex": key,
+                "length": polyline_length(span),
+                "orientation": "vertical" if key in (OUTSEAM, INSEAM) else "horizontal",
+                "location": names[key],
+                "start": {"x": span[0].x, "y": span[0].y},
+                "end": {"x": span[-1].x, "y": span[-1].y},
+                "mid": {"x": span[len(span) // 2].x, "y": span[len(span) // 2].y},
+            })
+        return json.dumps({"lineCount": len(lines), "lines": lines})
+
+    def _move(self, moves):
+        applied = 0
+        touched = []
+        for m in moves:
+            pi, pt = int(m["pattern"]), int(m["point"])
+            if not self.ignore_moves:
+                self.outlines[pi][pt] = [float(m["x"]), float(m["y"])]
+            applied += 1
+            if pi not in touched:
+                touched.append(pi)
+        return {"requested": len(moves), "applied": applied, "errors": [],
+                "read_back": True,
+                "outlines": {str(i): [list(p) for p in self.outlines[i]]
+                             for i in touched}}
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    return Session(client=FakeClo())
+
+
+# ---- status and scene ----------------------------------------------------
+
+def test_status_reports_a_capable_build(session):
+    st = session.status()
+    assert st["connected"] is True
+    assert st["clo_version"] == "11.0.1"
+    for feature in ("read_pieces", "read_lines", "identify_on_body",
+                    "edit_points", "seam_groups", "grading", "look", "look_2d"):
+        assert feature in st["can"], feature
+    assert "warning" not in st
+
+
+def test_status_on_a_2025_build_names_what_is_missing(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    old = dict(V11_SURFACE)
+    old["pattern_api"] = [
+        f for f in V11_SURFACE["pattern_api"]
+        if f not in ("GetPatternLineInfo", "GetPatternOnBodyDetails",
+                     "SetPatternPointsGradingPositionOffsets")
+    ]
+    st = Session(client=FakeClo(surface=old, version="2025.2.236")).status()
+    assert "read_lines" in st["cannot"]
+    assert "GetPatternLineInfo" in st["warning"]
+    assert "V11.0.0 (Aug 2026)" in st["warning"], "should say which release added it"
+    # The things that did exist in 2025 still work.
+    assert "edit_points" in st["can"]
+
+
+def test_scene_lists_pieces_with_body_labels_and_extents(session):
+    sc = session.scene()
+    assert sc["piece_count"] == 2
+    first = sc["pieces"][0]
+    assert first["name"] == "Trouser_Front_L"
+    assert first["semantic_label"] == "trouser_leg"
+    assert first["body_region"] == "lowerBody"
+    assert first["extent"]["height"] == 1000.0
+    assert first["seam_groups"] == [1, 2]
+    assert sc["seams"]["pairs_inferred"] > 0
+
+
+def test_scene_detail_exposes_named_seams(session):
+    sc = session.scene(detail=True)
+    locations = {l["location"] for l in sc["pieces"][0]["lines"]}
+    assert {"outseam", "inseam", "hem", "waist"} <= locations
+
+
+def test_measure_gives_widths_down_the_piece(session):
+    m = session.measure(0)
+    widths = {w["y_mm"]: w["width_mm"] for w in m["widths"]}
+    assert widths[1000.0] == 280.0
+    assert widths[0.0] == 200.0
+    assert any(l["location"] == "outseam" for l in m["lines"])
+
+
+# ---- the headline flow ---------------------------------------------------
+
+def test_plan_then_apply_narrows_the_leg(session):
+    plan = session.plan_fit_change([0, 1], -20.0)
+    assert plan["safe_to_apply"] is True
+    assert plan["expected"]["per_panel_delta_mm"] == -10.0
+    # Each panel loses 10 mm at every height.
+    for piece in plan["effect"]:
+        for row in piece["widths"]:
+            assert math.isclose(row["change_mm"], -10.0, abs_tol=0.01)
+
+    out = session.apply_plan(plan["plan_id"])
+    assert out["applied"] is True
+    assert out["moves_applied"] == plan["points_moved"]
+    assert out["verification"] == []
+    assert os.path.exists(out["checkpoint"]["path"])
+    assert out["simulation"]["ran"] is True
+    assert out["snapshots"]["images"]
+
+    # And the change is really in the geometry now.
+    after = session.measure(0)
+    assert {w["y_mm"]: w["width_mm"] for w in after["widths"]}[0.0] == 190.0
+
+
+def test_ramped_plan_leaves_the_hip_alone(session):
+    plan = session.plan_fit_change([0, 1], -20.0, start_y=800.0, full_y=400.0)
+    assert plan["safe_to_apply"] is True
+    rows = {r["y_mm"]: r["change_mm"] for r in plan["effect"][0]["widths"]}
+    assert rows[1000.0] == 0.0, "the waist must not move"
+    assert math.isclose(rows[0.0], -10.0, abs_tol=0.01), "the hem gets it all"
+
+
+def test_silent_failure_is_caught_and_the_user_is_pointed_at_the_checkpoint(
+    tmp_path, monkeypatch
+):
+    """CLO reporting success while changing nothing is the failure mode that
+    makes the other servers untrustworthy."""
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    s = Session(client=FakeClo(ignore_moves=True))
+    plan = s.plan_fit_change([0, 1], -20.0)
+    out = s.apply_plan(plan["plan_id"])
+    assert out["applied"] is False
+    assert out["moves_applied"] == plan["points_moved"], "CLO claimed success"
+    kinds = {v["kind"] for v in out["verification"]}
+    assert "move_not_applied" in kinds
+    assert "clo_restore" in out["advice"]
+    assert "simulation" not in out, "must not simulate a failed edit"
+
+
+def test_an_impossible_request_is_refused_before_touching_clo(session):
+    plan = session.plan_fit_change([0, 1], -600.0)
+    assert plan["safe_to_apply"] is False
+    kinds = {v["kind"] for v in plan["violations"] if v["severity"] == "block"}
+    assert kinds & {"orientation_flipped", "width_exhausted", "self_intersection"}
+    out = session.apply_plan(plan["plan_id"])
+    assert out["applied"] is False
+    assert session.client.written == [], "nothing should have been written"
+
+
+def test_a_plan_goes_stale_if_the_scene_moves_underneath_it(session):
+    plan = session.plan_fit_change([0, 1], -20.0)
+    # Someone edits in CLO between the plan and the apply.
+    session.client.outlines[0][3] = [99.0, 400.0]
+    out = session.apply_plan(plan["plan_id"])
+    assert out["applied"] is False
+    assert "no longer checks out" in out["reason"]
+    assert any(v["kind"] == "stale_plan" for v in out["violations"])
+
+
+def test_unknown_plan_id_is_rejected(session):
+    with pytest.raises(ValueError, match="no plan"):
+        session.apply_plan("deadbeef")
+
+
+def test_piece_width_mode_changes_each_piece_fully(session):
+    plan = session.plan_fit_change([0], -20.0, measurement="piece_width")
+    assert math.isclose(plan["effect"][0]["widths"][0]["change_mm"], -20.0,
+                        abs_tol=0.01)
+
+
+def test_bad_measurement_mode_is_rejected(session):
+    with pytest.raises(ValueError, match="circumference"):
+        session.plan_fit_change([0], -10.0, measurement="nonsense")
+
+
+def test_a_uniform_width_change_leaves_seam_lengths_untouched(session):
+    """The property the horizontal-move design exists for.
+
+    Shifting a whole side chain by the same amount is a pure translation of
+    that chain, so its length is unchanged to the last decimal -- the seam
+    cannot come unmatched, and the checker correctly reports the seam as not
+    even touched.
+    """
+    from clo_mcp.planner import plan_width_change
+    from clo_mcp.reader import read_scene
+
+    scene = read_scene(session.client, session.caps(), [0])
+    piece = scene.by_index(0)
+    plan = plan_width_change(piece, -20.0)
+    after = piece.with_moves(plan.moves_for(0))
+    for line in (OUTSEAM, INSEAM):
+        assert math.isclose(after.line_length_now(line),
+                            piece.line_length_now(line), abs_tol=1e-9)
+
+
+def test_ambiguous_seams_are_warned_about_not_treated_as_facts(session):
+    """A leg's outseam and inseam are the same length, so pairing them by
+    length is a guess -- it must come back as a warning, not a block.
+
+    A ramped change is used here because a uniform one does not alter seam
+    lengths at all (see the test above), so there would be nothing to warn
+    about.
+    """
+    plan = session.plan_fit_change([0, 1], -20.0, start_y=800.0, full_y=400.0)
+    warns = [v for v in plan["violations"] if v["severity"] == "warn"]
+    assert any(v["kind"] == "ambiguous_seam_touched" for v in warns), warns
+    assert plan["safe_to_apply"] is True
+
+
+# ---- supporting tools ----------------------------------------------------
+
+def test_api_search_reads_the_live_surface(session):
+    session.status()
+    hits = session.api_search("outline")
+    assert "pattern_api.GetPatternOutlinePoints" in hits["matches"]
+    assert session.api_search("zzzznope")["total"] == 0
+
+
+def test_checkpoint_writes_a_file(session):
+    cp = session.save_checkpoint("my-label")
+    assert cp["exists"] is True
+    assert "my-label" in cp["path"]
+    assert cp["via"] == "export_api.ExportZPrjW"
+
+
+def test_look_returns_both_views(session):
+    session.status()
+    out = session.look()
+    assert {i["view"] for i in out["images"]} == {"3d", "2d"}
+    assert all(i["exists"] for i in out["images"])
+
+
+def test_look_explains_an_unavailable_view(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    surface = dict(V11_SURFACE)
+    surface["export_api"] = ["ExportZPrjW", "ExportThumbnail3D"]
+    s = Session(client=FakeClo(surface=surface))
+    out = s.look()
+    assert {i["view"] for i in out["images"]} == {"3d"}
+    assert out["unavailable"][0]["view"] == "2d"
+
+
+def test_run_python_escape_hatch(session):
+    session.client.request = (
+        lambda op, params=None, timeout=None: 42 if op == "exec" else None
+    )
+    assert session.run_python("result = 42")["result"] == 42
+
+
+def test_scene_notes_the_limits_of_an_old_build(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    old = dict(V11_SURFACE)
+    old["pattern_api"] = [f for f in V11_SURFACE["pattern_api"]
+                          if f != "GetPatternLineInfo"]
+    sc = Session(client=FakeClo(surface=old)).scene()
+    assert any("GetPatternLineInfo is unavailable" in n for n in sc["notes"])
+    # Editing is still possible, just with weaker seam checking.
+    assert sc["piece_count"] == 2

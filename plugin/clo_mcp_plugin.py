@@ -1,0 +1,584 @@
+"""clo-mcp bridge -- runs inside CLO, serves requests to the MCP server.
+
+Install once
+------------
+CLO can register a ``.py`` file as a plug-in:
+
+    Plugin tab -> Plug-in Manager -> + ADD -> pick this file -> name it -> OK
+
+On CLO V10.0.0 and later registered Python plug-ins auto-load at startup, so
+after registering once the bridge comes up with CLO and you never paste a
+script again.  On older builds, open it from the Plugin tab each session, or
+run it from Edit > Python Script.
+
+Re-running it replaces any listener already running in this CLO process.
+
+Why it is built this way
+------------------------
+CLO's embedded Python cannot serve requests in the background.  A thread
+started from a script is frozen the moment that script returns, and a polling
+loop on the main thread freezes CLO's whole interface.  There are no Qt
+bindings available to hang a timer off, either.
+
+So on Windows the bridge asks the OS for a timer and lets *CLO's own event
+loop* deliver it: ``SetTimer`` with a null window posts ``WM_TIMER`` to the
+thread's queue, and Qt's event dispatcher calls our callback while it pumps
+messages.  Every request therefore runs on the main thread, between UI events,
+and CLO stays usable while the bridge listens.  Sockets are non-blocking and
+each tick does only as much work as is already waiting.
+
+This file stays deliberately thin: it is a generic, authenticated RPC into
+CLO's API plus a small number of batched operations.  All the pattern
+reasoning lives in the MCP server, which can be changed and tested without
+restarting CLO or re-registering anything.
+
+Security
+--------
+The listener binds to 127.0.0.1 only and requires a token that is written to
+``~/.clo-mcp/bridge.json`` with owner-only permissions.  Anything able to read
+that file can run arbitrary Python inside CLO with your privileges, which is
+the same trust level as the CLO scripting console itself.  Do not forward the
+port and do not connect untrusted clients.
+"""
+
+import json
+import os
+import random
+import select
+import socket
+import string
+import sys
+import traceback
+
+PROTOCOL_VERSION = 2
+DEFAULT_PORT = 9877
+PORT_ATTEMPTS = 10
+TICK_MS = 50
+MAX_REQUEST_BYTES = 8 * 1024 * 1024
+
+STATE_DIR = os.path.join(os.path.expanduser("~"), ".clo-mcp")
+STATE_FILE = os.path.join(STATE_DIR, "bridge.json")
+
+# Every CLO module the bridge is willing to reach into.
+API_MODULES = (
+    "pattern_api",
+    "fabric_api",
+    "import_api",
+    "export_api",
+    "utility_api",
+    "rest_api",
+    "gui_api",
+    "ApiTypes",
+)
+
+# Calls known to open a modal dialog.  While a dialog is up CLO stops servicing
+# the bridge and the request times out with no way to recover, so these are
+# refused by name and the caller is pointed at the non-dialog variant.
+DIALOG_CALLS = {
+    "ExportOBJ": "ExportOBJW(path, ApiTypes.ImportExportOption())",
+    "ExportFBX": "ExportFBXW(...)",
+    "ExportDXF": "ExportDXFW(...)",
+    "ExportSnapshot3D": "ExportThumbnail3D(path)",
+    "ImportDXF": "ImportDXFW(path, ...)",
+    "ImportFile": "ImportFileW(...)",
+}
+
+_SENTINEL = "_CLO_MCP_BRIDGE_INSTANCE"
+
+
+# --------------------------------------------------------------------------
+# CLO API access
+# --------------------------------------------------------------------------
+
+def _modules():
+    """The CLO modules importable in this build, by name."""
+    found = {}
+    for name in API_MODULES:
+        try:
+            found[name] = __import__(name)
+        except Exception:
+            pass
+    return found
+
+
+def _jsonable(value, depth=0):
+    """Coerce a CLO return value into something JSON can carry."""
+    if depth > 6:
+        return repr(value)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v, depth + 1) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v, depth + 1) for k, v in value.items()}
+    # CLO hands back a few opaque option objects; expose their public fields.
+    if hasattr(value, "__dict__"):
+        fields = {
+            k: _jsonable(v, depth + 1)
+            for k, v in vars(value).items()
+            if not k.startswith("_")
+        }
+        if fields:
+            return fields
+    return repr(value)
+
+
+# --------------------------------------------------------------------------
+# Operations
+# --------------------------------------------------------------------------
+
+def op_ping(_params):
+    return {
+        "protocol": PROTOCOL_VERSION,
+        "python": sys.version.split()[0],
+        "modules": sorted(_modules()),
+    }
+
+
+def op_probe(_params):
+    """Report this build's actual API surface.
+
+    The published docs do not match every shipped binary, so the server reads
+    the surface from the live process instead of trusting a version number.
+    """
+    mods = _modules()
+    surface = {}
+    for name, mod in mods.items():
+        names = []
+        for attr in dir(mod):
+            if attr.startswith("_"):
+                continue
+            try:
+                if callable(getattr(mod, attr)):
+                    names.append(attr)
+            except Exception:
+                continue
+        surface[name] = sorted(names)
+
+    version = "unknown"
+    util = mods.get("utility_api")
+    if util is not None:
+        for getter in ("GetCLOVersion", "GetVersion", "GetCloVersion",
+                       "GetAppVersion", "GetProgramVersion"):
+            fn = getattr(util, getter, None)
+            if fn is None:
+                continue
+            try:
+                got = fn()
+            except Exception:
+                continue
+            if got:
+                version = str(got)
+                break
+    return {"version": version, "surface": surface,
+            "function_count": sum(len(v) for v in surface.values())}
+
+
+def op_call(params):
+    """Invoke one CLO API function by name."""
+    module_name = params.get("module")
+    fn_name = params.get("function")
+    args = params.get("args") or []
+    if module_name not in API_MODULES:
+        raise ValueError(
+            "unknown module %r; the bridge exposes %s"
+            % (module_name, ", ".join(API_MODULES))
+        )
+    if fn_name in DIALOG_CALLS:
+        raise ValueError(
+            "%s opens a modal dialog, which stops CLO servicing the bridge. "
+            "Use %s instead." % (fn_name, DIALOG_CALLS[fn_name])
+        )
+    mods = _modules()
+    if module_name not in mods:
+        raise ValueError("%s is not available in this CLO build" % module_name)
+    fn = getattr(mods[module_name], fn_name, None)
+    if fn is None or not callable(fn):
+        raise ValueError(
+            "%s.%s does not exist in this build" % (module_name, fn_name)
+        )
+    return _jsonable(fn(*args))
+
+
+def op_batch(params):
+    """Run several calls in one tick.
+
+    A round trip costs a tick, so a 200-point edit done one call at a time
+    would take ten seconds of wall clock.  Batching keeps an edit inside a
+    single tick and, just as importantly, keeps it atomic from the user's point
+    of view: CLO does not repaint midway through.
+
+    ``stop_on_error`` defaults true, because half of a pattern edit is worse
+    than none of it.
+    """
+    calls = params.get("calls") or []
+    stop = params.get("stop_on_error", True)
+    results = []
+    for i, call in enumerate(calls):
+        try:
+            results.append({"i": i, "ok": True, "result": op_call(call)})
+        except Exception as exc:
+            results.append({"i": i, "ok": False,
+                            "error": "%s: %s" % (type(exc).__name__, exc)})
+            if stop:
+                break
+    return {"results": results,
+            "completed": len(results),
+            "requested": len(calls)}
+
+
+def op_move_points(params):
+    """Apply a batch of MovePatternPoint calls and read the geometry back.
+
+    Read-back is not optional.  Several CLO setters return ``None`` whether or
+    not they did anything, so the only honest confirmation that an edit landed
+    is to measure the outline again afterwards.
+    """
+    moves = params.get("moves") or []
+    mods = _modules()
+    pattern = mods.get("pattern_api")
+    if pattern is None:
+        raise ValueError("pattern_api is not available in this CLO build")
+    mover = getattr(pattern, "MovePatternPoint", None)
+    if mover is None:
+        raise ValueError(
+            "this CLO build has no MovePatternPoint; it arrived in CLO API "
+            "V8.0.3 (August 2025) and was fixed in V9.0.0 and V9.1.1"
+        )
+
+    applied = 0
+    errors = []
+    touched = []
+    for m in moves:
+        try:
+            pi = int(m["pattern"])
+            mover(pi, int(m["point"]), float(m["x"]), float(m["y"]))
+            applied += 1
+            if pi not in touched:
+                touched.append(pi)
+        except Exception as exc:
+            errors.append({"move": m, "error": "%s: %s" % (type(exc).__name__, exc)})
+            break
+
+    outlines = {}
+    reader = getattr(pattern, "GetPatternOutlinePoints", None)
+    for pi in touched:
+        if reader is None:
+            break
+        try:
+            outlines[str(pi)] = _jsonable(reader(pi))
+        except Exception as exc:
+            errors.append({"pattern": pi, "error": "read-back failed: %s" % exc})
+
+    return {
+        "requested": len(moves),
+        "applied": applied,
+        "errors": errors,
+        "outlines": outlines,
+        "read_back": reader is not None,
+    }
+
+
+def op_exec(params):
+    """Run a snippet with the CLO modules already imported.
+
+    The escape hatch for anything the typed operations do not cover.  Assign to
+    ``result`` to return a value.
+    """
+    source = params.get("source") or ""
+    env = dict(_modules())
+    env["result"] = None
+    exec(compile(source, "<clo-mcp>", "exec"), env)  # noqa: S102 - documented escape hatch
+    return _jsonable(env.get("result"))
+
+
+def op_shutdown(_params):
+    bridge = _builtins_dict().get(_SENTINEL)
+    if bridge is not None:
+        bridge.stop()
+    return {"stopped": True}
+
+
+OPS = {
+    "ping": op_ping,
+    "probe": op_probe,
+    "call": op_call,
+    "batch": op_batch,
+    "move_points": op_move_points,
+    "exec": op_exec,
+    "shutdown": op_shutdown,
+}
+
+
+# --------------------------------------------------------------------------
+# The listener
+# --------------------------------------------------------------------------
+
+class Bridge(object):
+    def __init__(self):
+        self.token = "".join(
+            random.choice(string.ascii_letters + string.digits) for _ in range(40)
+        )
+        self.sock = None
+        self.port = None
+        self.clients = {}
+        self.timer_id = None
+        self._timer_proc = None
+        self.stopped = False
+        self.served = 0
+
+    # -- lifecycle --------------------------------------------------------
+
+    def start(self):
+        self._bind()
+        self._write_state()
+        if not self._start_timer():
+            print("[clo-mcp] no OS timer available on this platform.")
+            print("[clo-mcp] falling back to a blocking loop: CLO will be "
+                  "unresponsive until you stop the bridge.")
+            self._blocking_loop()
+            return
+        print("[clo-mcp] listening on 127.0.0.1:%d (protocol %d)"
+              % (self.port, PROTOCOL_VERSION))
+        print("[clo-mcp] token written to %s" % STATE_FILE)
+        print("[clo-mcp] CLO stays usable; requests run between UI events.")
+
+    def _bind(self):
+        last = None
+        for offset in range(PORT_ATTEMPTS):
+            port = int(os.environ.get("CLO_MCP_PORT", DEFAULT_PORT)) + offset
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("127.0.0.1", port))
+                s.listen(8)
+                s.setblocking(False)
+                self.sock = s
+                # Read the port back rather than trusting the request: port 0
+                # means "any free port", and the kernel picks it.
+                self.port = s.getsockname()[1]
+                return
+            except OSError as exc:
+                last = exc
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        raise RuntimeError(
+            "could not bind a port in %d..%d: %s"
+            % (DEFAULT_PORT, DEFAULT_PORT + PORT_ATTEMPTS - 1, last)
+        )
+
+    def _write_state(self):
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+        except Exception:
+            pass
+        payload = {
+            "port": self.port,
+            "token": self.token,
+            "protocol": PROTOCOL_VERSION,
+            "pid": os.getpid(),
+        }
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(payload, fh)
+        os.replace(tmp, STATE_FILE)
+        try:
+            os.chmod(STATE_FILE, 0o600)
+        except Exception:
+            # Windows ignores POSIX modes; the file still sits in the user's
+            # own profile directory.
+            pass
+
+    def _start_timer(self):
+        """Hang a tick off CLO's own event loop.  Windows only."""
+        if not sys.platform.startswith("win"):
+            return False
+        try:
+            import ctypes
+            from ctypes import wintypes
+        except Exception:
+            return False
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            proc_type = ctypes.WINFUNCTYPE(
+                None, wintypes.HWND, wintypes.UINT,
+                wintypes.UINT_PTR, wintypes.DWORD,
+            )
+            user32.SetTimer.restype = wintypes.UINT_PTR
+            user32.SetTimer.argtypes = [
+                wintypes.HWND, wintypes.UINT_PTR, wintypes.UINT, proc_type,
+            ]
+
+            def _on_tick(_hwnd, _msg, _id, _time):
+                # An exception escaping a ctypes callback would cross a C
+                # frame, so nothing is allowed out of here.
+                try:
+                    self.tick()
+                except Exception:
+                    traceback.print_exc()
+
+            # The callback must outlive this function or it is collected and
+            # the next tick jumps into freed memory.
+            self._timer_proc = proc_type(_on_tick)
+            self._user32 = user32
+            timer_id = user32.SetTimer(None, 0, TICK_MS, self._timer_proc)
+            if not timer_id:
+                return False
+            self.timer_id = timer_id
+            return True
+        except Exception:
+            traceback.print_exc()
+            return False
+
+    def _blocking_loop(self):
+        """Last resort for platforms with no usable timer.
+
+        This holds the main thread, so CLO is frozen for the duration.  It is
+        bounded so a stray run cannot lock the application forever.
+        """
+        import time
+        deadline = time.time() + 60 * 60
+        while not self.stopped and time.time() < deadline:
+            self.tick()
+            time.sleep(TICK_MS / 1000.0)
+        self.stop()
+
+    def stop(self):
+        self.stopped = True
+        if self.timer_id and getattr(self, "_user32", None):
+            try:
+                self._user32.KillTimer(None, self.timer_id)
+            except Exception:
+                pass
+            self.timer_id = None
+        for conn in list(self.clients):
+            try:
+                conn.close()
+            except Exception:
+                pass
+        self.clients.clear()
+        if self.sock:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+            self.sock = None
+        try:
+            if os.path.exists(STATE_FILE):
+                os.remove(STATE_FILE)
+        except Exception:
+            pass
+        print("[clo-mcp] bridge stopped after serving %d request(s)." % self.served)
+
+    # -- per-tick work ----------------------------------------------------
+
+    def tick(self):
+        if self.stopped or self.sock is None:
+            return
+        self._accept()
+        self._service()
+
+    def _accept(self):
+        while True:
+            try:
+                conn, _addr = self.sock.accept()
+            except (BlockingIOError, OSError):
+                return
+            conn.setblocking(False)
+            self.clients[conn] = b""
+
+    def _service(self):
+        if not self.clients:
+            return
+        readable, _, _ = select.select(list(self.clients), [], [], 0)
+        for conn in readable:
+            try:
+                chunk = conn.recv(65536)
+            except (BlockingIOError, OSError):
+                continue
+            if not chunk:
+                self._drop(conn)
+                continue
+            buf = self.clients.get(conn, b"") + chunk
+            if len(buf) > MAX_REQUEST_BYTES:
+                self._reply(conn, {"ok": False, "error": "request too large"})
+                self._drop(conn)
+                continue
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                if line.strip():
+                    self._handle(conn, line)
+            self.clients[conn] = buf
+
+    def _handle(self, conn, line):
+        request_id = None
+        try:
+            request = json.loads(line.decode("utf-8"))
+            request_id = request.get("id")
+            if request.get("token") != self.token:
+                self._reply(conn, {"id": request_id, "ok": False,
+                                   "error": "bad token"})
+                return
+            op_name = request.get("op")
+            op = OPS.get(op_name)
+            if op is None:
+                self._reply(conn, {
+                    "id": request_id, "ok": False,
+                    "error": "unknown op %r; known ops: %s"
+                             % (op_name, ", ".join(sorted(OPS))),
+                })
+                return
+            result = op(request.get("params") or {})
+            self.served += 1
+            self._reply(conn, {"id": request_id, "ok": True, "result": result})
+        except Exception as exc:
+            self._reply(conn, {
+                "id": request_id,
+                "ok": False,
+                "error": "%s: %s" % (type(exc).__name__, exc),
+                "traceback": traceback.format_exc(limit=8),
+            })
+
+    def _reply(self, conn, payload):
+        try:
+            conn.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        except Exception:
+            self._drop(conn)
+
+    def _drop(self, conn):
+        self.clients.pop(conn, None)
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _builtins_dict():
+    return __builtins__ if isinstance(__builtins__, dict) else vars(__builtins__)
+
+
+def main():
+    store = _builtins_dict()
+    previous = store.get(_SENTINEL)
+    if previous is not None:
+        print("[clo-mcp] replacing the listener already running in this CLO.")
+        try:
+            previous.stop()
+        except Exception:
+            traceback.print_exc()
+        store.pop(_SENTINEL, None)
+
+    bridge = Bridge()
+    store[_SENTINEL] = bridge
+    try:
+        bridge.start()
+    except Exception:
+        store.pop(_SENTINEL, None)
+        raise
+    return bridge
+
+
+if os.environ.get("CLO_MCP_NO_AUTOSTART") != "1":
+    main()

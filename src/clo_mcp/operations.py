@@ -1,0 +1,449 @@
+"""The operations behind the MCP tools.
+
+These are plain functions on a :class:`Session` so they can be exercised
+without the MCP SDK and without CLO -- ``server.py`` is only a registration
+shell over this module.
+
+The shape of the tool surface is deliberate.  Other CLO servers expose a
+hundred-odd thin wrappers, one per API call, which burns the model's attention
+and still leaves anything unwrapped unreachable.  Here there are a dozen tools
+pitched at intents, plus a generic escape hatch and a way to look up the real
+signatures in the live build.  Editing is split in two on purpose: a plan is
+proposed and checked without touching CLO, and only a separate call commits
+it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import time
+from dataclasses import dataclass, field
+from typing import Any, Sequence
+
+from . import capabilities as caps_mod
+from .capabilities import Capabilities
+from .client import LONG_TIMEOUT, BridgeClient, BridgeError
+from .geometry import bbox, width_at
+from .models import Piece, Scene
+from .planner import (
+    Ramp, describe_piece_extent, plan_circumference_change, plan_width_change,
+)
+from .topology import (
+    BLOCK, EditPlan, SeamModel, blocking, check_plan, infer_seam_pairs,
+    plan_from_dict, plan_to_dict, verify_applied, violations_to_list,
+)
+
+CHECKPOINT_DIR = os.path.join(os.path.expanduser("~"), ".clo-mcp", "checkpoints")
+
+
+@dataclass
+class Session:
+    client: BridgeClient = field(default_factory=BridgeClient)
+    _caps: Capabilities | None = None
+    _plans: dict[str, tuple[dict, dict]] = field(default_factory=dict)
+
+    # -- plumbing ---------------------------------------------------------
+
+    def caps(self, refresh: bool = False) -> Capabilities:
+        if self._caps is None or refresh:
+            probe = self.client.request("probe")
+            self._caps = caps_mod.from_probe(probe)
+        return self._caps
+
+    def _scene(self, indices: Sequence[int] | None = None) -> Scene:
+        from .reader import read_scene
+
+        return read_scene(self.client, self.caps(), indices)
+
+    def _stash(self, plan: EditPlan, context: dict) -> str:
+        raw = plan_to_dict(plan)
+        key = hashlib.sha256(
+            json.dumps(raw, sort_keys=True).encode()
+        ).hexdigest()[:10]
+        self._plans[key] = (raw, context)
+        return key
+
+    # -- tools ------------------------------------------------------------
+
+    def status(self) -> dict[str, Any]:
+        """Is the bridge up, and what can this CLO build do?"""
+        if not self.client.available():
+            from .client import NOT_RUNNING
+
+            return {"connected": False, "reason": NOT_RUNNING}
+        try:
+            ping = self.client.request("ping")
+            caps = self.caps(refresh=True)
+        except BridgeError as exc:
+            return {"connected": False, "reason": str(exc)}
+        out: dict[str, Any] = {"connected": True, "bridge_protocol": ping.get("protocol")}
+        out.update(caps.summary())
+        missing_core = [
+            f for f in ("read_lines", "identify_on_body", "edit_points")
+            if not caps.has(f)
+        ]
+        if missing_core:
+            out["warning"] = caps.explain_missing(missing_core)
+        return out
+
+    def scene(self, detail: bool = False) -> dict[str, Any]:
+        """List the pieces, with enough to decide which ones a request means."""
+        scene = self._scene()
+        pieces = []
+        for p in scene.pieces:
+            entry: dict[str, Any] = {
+                "index": p.index,
+                "name": p.name,
+                "points": len(p.outline),
+                "seam_groups": p.seam_groups,
+            }
+            if p.semantic_label:
+                entry["semantic_label"] = p.semantic_label
+            if p.body_region:
+                entry["body_region"] = p.body_region
+            if p.outline:
+                entry["extent"] = describe_piece_extent(p)
+            if p.missing:
+                entry["unread"] = p.missing
+            if detail:
+                entry["lines"] = [
+                    {"index": ln.index, "length_mm": round(ln.length, 2),
+                     "location": ln.location, "orientation": ln.orientation}
+                    for ln in p.lines
+                ]
+            pieces.append(entry)
+
+        out: dict[str, Any] = {"piece_count": len(pieces), "pieces": pieces}
+        if scene.notes:
+            out["notes"] = scene.notes
+        if self.caps().has("seam_groups"):
+            model = infer_seam_pairs(scene.pieces)
+            out["seams"] = {
+                "pairs_inferred": len(model.pairs),
+                "ambiguous": len(model.ambiguous),
+                "note": (
+                    "CLO exposes no getter for which segment is sewn to which, "
+                    "so pairings are inferred from shared seam groups and "
+                    "matching lengths. Ambiguous ones are not treated as facts."
+                ),
+            }
+        return out
+
+    def measure(self, piece: int, at_heights: Sequence[float] | None = None) -> dict[str, Any]:
+        """Widths and seam lengths for one piece."""
+        scene = self._scene([piece])
+        p = scene.by_index(piece)
+        _, min_y, _, max_y = bbox(p.outline)
+        if at_heights is None:
+            steps = 9
+            at_heights = [
+                max_y - (max_y - min_y) * (i / (steps - 1)) for i in range(steps)
+            ]
+        widths = []
+        for y in at_heights:
+            w = width_at(p.outline, y)
+            if w is not None:
+                widths.append({"y_mm": round(y, 1), "width_mm": round(w, 2)})
+        lines = []
+        for ln in p.lines:
+            try:
+                measured = p.line_length_now(ln.index)
+            except (KeyError, ValueError):
+                measured = None
+            lines.append({
+                "index": ln.index,
+                "location": ln.location,
+                "reported_mm": round(ln.length, 2),
+                "measured_mm": None if measured is None else round(measured, 2),
+            })
+        return {
+            "piece": piece,
+            "name": p.name,
+            "semantic_label": p.semantic_label,
+            "extent": describe_piece_extent(p),
+            "widths": widths,
+            "lines": lines,
+            "note": (
+                "reported_mm is CLO's curve length; measured_mm is the chord "
+                "sum between outline points. They differ on curved lines, "
+                "which is why edits are checked by change rather than by "
+                "absolute length."
+            ),
+        }
+
+    def plan_fit_change(
+        self,
+        pieces: Sequence[int],
+        delta_mm: float,
+        *,
+        measurement: str = "circumference",
+        start_y: float | None = None,
+        full_y: float | None = None,
+        sides: str = "both",
+        frozen_points: dict[str, Sequence[int]] | None = None,
+        hold_lines: dict[str, Sequence[int]] | None = None,
+    ) -> dict[str, Any]:
+        """Propose an edit and check it. Touches nothing in CLO.
+
+        ``delta_mm`` is negative to take width out.  With ``measurement`` set
+        to ``circumference`` the change is split across the panels given, since
+        a leg's circumference is the sum of the panels wrapping it; with
+        ``piece_width`` each named piece changes by the full amount.
+        """
+        self.caps().require("read_pieces", "edit_points")
+        if not pieces:
+            raise ValueError("name at least one piece")
+        scene = self._scene(list(pieces))
+        ramp = Ramp(start_y=start_y, full_y=full_y)
+        frozen = {int(k): v for k, v in (frozen_points or {}).items()}
+        holds = {int(k): v for k, v in (hold_lines or {}).items()}
+
+        if measurement == "circumference":
+            plan = plan_circumference_change(
+                scene, list(pieces), delta_mm, ramp=ramp,
+                per_piece_frozen=frozen, hold_lines=holds,
+            )
+        elif measurement == "piece_width":
+            from .planner import merge_plans
+
+            plan = merge_plans(
+                [
+                    plan_width_change(
+                        scene.by_index(i), delta_mm, ramp=ramp, sides=sides,  # type: ignore[arg-type]
+                        frozen_points=frozen.get(i, ()),
+                        hold_lines=holds.get(i, ()),
+                    )
+                    for i in pieces
+                ],
+                f"change each piece's width by {delta_mm:+.1f} mm",
+            )
+        else:
+            raise ValueError(
+                "measurement must be 'circumference' or 'piece_width'"
+            )
+
+        model = infer_seam_pairs(scene.pieces) if self.caps().has("seam_groups") else None
+        violations = check_plan(scene, plan, model)
+        blockers = blocking(violations)
+
+        before_after = []
+        predicted = plan.predict(scene)
+        for i in plan.piece_indices:
+            p0, p1 = scene.by_index(i), predicted[i]
+            _, min_y, _, max_y = bbox(p0.outline)
+            rows = []
+            for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+                y = max_y - (max_y - min_y) * frac
+                w0, w1 = width_at(p0.outline, y), width_at(p1.outline, y)
+                if w0 is None or w1 is None:
+                    continue
+                rows.append({"y_mm": round(y, 1), "before_mm": round(w0, 2),
+                             "after_mm": round(w1, 2), "change_mm": round(w1 - w0, 2)})
+            before_after.append({"piece": i, "name": p0.name, "widths": rows})
+
+        plan_id = self._stash(plan, {"pieces": list(plan.piece_indices)})
+        return {
+            "plan_id": plan_id,
+            "intent": plan.intent,
+            "points_moved": len(plan.moves),
+            "pieces": list(plan.piece_indices),
+            "effect": before_after,
+            "expected": plan.expected,
+            "violations": violations_to_list(violations),
+            "safe_to_apply": not blockers,
+            "notes": plan.notes,
+            "next": (
+                f"call clo_apply_plan with plan_id={plan_id!r}"
+                if not blockers
+                else "blocked: fix the violations above and re-plan"
+            ),
+        }
+
+    def apply_plan(
+        self,
+        plan_id: str,
+        *,
+        checkpoint: bool = True,
+        simulate: bool = True,
+        look: bool = True,
+    ) -> dict[str, Any]:
+        """Commit a proposed plan, then prove it landed.
+
+        Order matters: checkpoint, re-check against freshly read geometry,
+        apply, re-read, verify, and only then simulate.  The re-check is not
+        redundant -- the scene may have moved since the plan was made, and
+        point indices shift when points are deleted.
+        """
+        if plan_id not in self._plans:
+            raise ValueError(
+                f"no plan {plan_id!r} in this session; call clo_plan_fit_change "
+                "first (plans are not kept across restarts)"
+            )
+        raw, _ctx = self._plans[plan_id]
+        plan = plan_from_dict(raw)
+        indices = list(plan.piece_indices)
+
+        before = self._scene(indices)
+        model = infer_seam_pairs(before.pieces) if self.caps().has("seam_groups") else None
+        pre = check_plan(before, plan, model)
+        if blocking(pre):
+            return {
+                "applied": False,
+                "reason": "the plan no longer checks out against the current "
+                          "geometry; nothing was changed",
+                "violations": violations_to_list(blocking(pre)),
+            }
+
+        out: dict[str, Any] = {"plan_id": plan_id, "intent": plan.intent}
+        if checkpoint:
+            out["checkpoint"] = self.save_checkpoint(f"before-{plan_id}")
+
+        moves = [
+            {"pattern": m.piece_index, "point": m.point_index,
+             "x": m.after.x, "y": m.after.y}
+            for m in plan.moves
+        ]
+        result = self.client.request("move_points", {"moves": moves},
+                                     timeout=LONG_TIMEOUT)
+        out["moves_requested"] = result.get("requested")
+        out["moves_applied"] = result.get("applied")
+        if result.get("errors"):
+            out["clo_errors"] = result["errors"]
+
+        after = self._scene(indices)
+        checks = verify_applied(before, after, plan)
+        out["verification"] = violations_to_list(checks)
+        out["applied"] = not blocking(checks)
+
+        if not out["applied"]:
+            out["advice"] = (
+                "the edit did not land as planned. The checkpoint above is the "
+                "state before this attempt; restore it with clo_restore rather "
+                "than editing further on top of a half-applied change."
+            )
+            return out
+
+        if simulate and self.caps().has("simulate"):
+            out["simulation"] = self.simulate()
+        if look and self.caps().has("look"):
+            out["snapshots"] = self.look()
+        return out
+
+    # -- supporting operations -------------------------------------------
+
+    def save_checkpoint(self, label: str = "") -> dict[str, Any]:
+        """Write a restore point.
+
+        CLO's API offers no undo worth relying on, so a saved project file is
+        the only real safety net before an edit.
+        """
+        self.caps().require("checkpoint")
+        module, fn = self.caps().resolve("checkpoint")
+        os.makedirs(CHECKPOINT_DIR, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        safe = "".join(c for c in label if c.isalnum() or c in "-_") or "checkpoint"
+        path = os.path.join(CHECKPOINT_DIR, f"{stamp}-{safe}.zprj")
+        self.client.call(module, fn, path, timeout=LONG_TIMEOUT)
+        return {"path": path, "via": f"{module}.{fn}",
+                "exists": os.path.exists(path)}
+
+    def restore(self, path: str) -> dict[str, Any]:
+        """Reopen a checkpoint. Replaces the current scene."""
+        for module, fn in (("import_api", "ImportFileW"),
+                           ("import_api", "ImportFile")):
+            if fn in self.caps().surface.get(module, []):
+                self.client.call(module, fn, path, timeout=LONG_TIMEOUT)
+                return {"restored": path, "via": f"{module}.{fn}"}
+        raise RuntimeError(
+            "no file-open function is available in this CLO build; open the "
+            f"checkpoint by hand: {path}"
+        )
+
+    def simulate(self, steps: int | None = None) -> dict[str, Any]:
+        self.caps().require("simulate")
+        module, fn = self.caps().resolve("simulate")
+        args = [steps] if steps is not None else []
+        try:
+            self.client.call(module, fn, *args, timeout=LONG_TIMEOUT)
+        except BridgeError as exc:
+            if steps is not None:
+                # Some builds take no argument.
+                self.client.call(module, fn, timeout=LONG_TIMEOUT)
+            else:
+                raise
+        return {
+            "ran": True,
+            "via": f"{module}.{fn}",
+            "note": (
+                "cloth simulation is not deterministic between runs, so do not "
+                "read small differences between two drapes as the effect of an "
+                "edit; compare measurements instead."
+            ),
+        }
+
+    def look(self, views: Sequence[str] = ("3d", "2d")) -> dict[str, Any]:
+        """Snapshot CLO's windows and return the file paths."""
+        out: dict[str, Any] = {"images": []}
+        target = tempfile.mkdtemp(prefix="clo-mcp-look-")
+        stamp = time.strftime("%H%M%S")
+        wanted = {
+            "3d": ("look", f"view3d-{stamp}.png"),
+            "2d": ("look_2d", f"view2d-{stamp}.png"),
+        }
+        for view in views:
+            spec = wanted.get(view)
+            if spec is None:
+                continue
+            feature, filename = spec
+            if not self.caps().has(feature):
+                out.setdefault("unavailable", []).append(
+                    {"view": view,
+                     "reason": self.caps().explain_missing([feature])}
+                )
+                continue
+            module, fn = self.caps().resolve(feature)
+            path = os.path.join(target, filename)
+            try:
+                self.client.call(module, fn, path, timeout=LONG_TIMEOUT)
+            except BridgeError as exc:
+                out.setdefault("failed", []).append({"view": view, "error": str(exc)})
+                continue
+            out["images"].append({
+                "view": view, "path": path, "via": f"{module}.{fn}",
+                "exists": os.path.exists(path),
+            })
+        return out
+
+    def api_search(self, query: str, limit: int = 40) -> dict[str, Any]:
+        """Find real function names in this build.
+
+        Guessing from the docs goes wrong often enough that searching the live
+        surface is the right default.
+        """
+        needle = query.lower()
+        hits = []
+        for module, names in self.caps().surface.items():
+            for name in names:
+                if needle in name.lower():
+                    hits.append(f"{module}.{name}")
+        hits.sort()
+        return {
+            "query": query,
+            "matches": hits[:limit],
+            "total": len(hits),
+            "truncated": len(hits) > limit,
+        }
+
+    def run_python(self, source: str, timeout: float = LONG_TIMEOUT) -> dict[str, Any]:
+        """Run a snippet inside CLO with the API modules imported.
+
+        For anything the typed operations do not cover. Assign to ``result`` to
+        return a value. This bypasses every safety check in this package, so
+        prefer the planning tools for geometry edits.
+        """
+        return {"result": self.client.request(
+            "exec", {"source": source}, timeout=timeout
+        )}

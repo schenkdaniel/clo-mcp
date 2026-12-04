@@ -1,0 +1,112 @@
+# CLO API notes
+
+Things worth knowing before writing against CLO's Python API. Collected from
+CLO's own changelog and developer docs, plus the write-ups of other people who
+have built bridges into CLO.
+
+## Timeline of what matters for editing patterns
+
+| Release | Date | What landed |
+|---|---|---|
+| V3.2.0 | Dec 2021 | `GetPatternPieceArea`, `GetLineLength`, bounding boxes |
+| V4.0.0 | Jun 2022 | delete piece / line / point, flip, copy position |
+| V8.0.3 | Aug 2025 | **`MovePatternPoint`**; `.py` files registerable as plug-ins |
+| V9.0.0 | Sep 2025 | fixed `MovePatternPoint` also moving *selected* points |
+| V9.1.1 | Mar 2026 | a further `MovePatternPoint` fix |
+| V10.0.0 | May 2026 | Python plug-ins auto-load at startup |
+| V10.0.2 | Jun 2026 | SDK moved to Qt 6.10.x — **C++ plugins must be rebuilt** |
+| **V11.0.0** | **Aug 2026** | **`GetPatternOutlinePoints`, `GetPatternBaselinePoints`, `GetPatternInternalShapePoints`, `GetPatternLineInfo`, `GetIntersectionPoints`, `GetPatternOnBodyDetails`**, grading APIs |
+| V11.0.1 | Oct 2026 | `SetPatternPointsGradingPositionOffsets`, `GetPatternGroupsBySeamlineConnectivity`, `AddSeamlinePairGroupPartial`, `FlipPatternNormal`, `gui_api`, `ExportThumbnail2D` |
+
+The V11.0.0 row is the dividing line. Before it you can *create* pattern
+pieces but not read where an existing one's points are, so you cannot edit a
+garment you already have — which is why the servers written in 2025 cannot do
+conversational fit changes.
+
+## Shapes
+
+- Coordinates are **millimetres, y up, in the pattern piece's own frame**
+  (`CloApiPoint`) — before the piece is moved, rotated or flipped.
+- `GetPatternOutlinePoints` → `list[list[float]]`. Some point-bearing calls
+  carry a curve-type flag in a third slot (0 straight, 2 spline, 3 Bezier).
+- `GetPatternLineInfo` → JSON with `lineCount`, `boundingBox` and `lines[]`,
+  each carrying `lineIndex`, `length` (mm), `orientation`, `location`,
+  `start`, `end`, `mid`, `midNorm`.
+- `GetPatternOnBodyDetails` → JSON with `upperBody` and `lowerBody` arrays,
+  each entry carrying `patternName`, `patternIndex`, `arrangementPosition`,
+  `semanticLabel`, `bodyRegion`, `patternPosition`. This is how you identify
+  a leg without parsing its name.
+
+## Traps
+
+**Silent failures.** Several setters return `None` whether they worked or not.
+`SetPatternPieceFabricIndex` is the usual example; `SetFabricInformationW`
+silently ignores `Weight` and `Thickness`. Read values back; never trust a
+return.
+
+**Modal dialogs stall any bridge.** While a dialog is open CLO stops servicing
+external requests and calls time out with no recovery. Prefer the `W`
+variants: `ExportOBJW(path, ImportExportOption())` not `ExportOBJ(path)`.
+V11.0.0 removed direct `MessageBox` calls from `CloApi` error paths, which had
+hung scripts in headless mode.
+
+**Imports replace rather than add.** `ImportDXF` replaces the pattern set, so
+a loop of imports keeps only the last file. `import_pattern_json` replaces the
+whole scene, and graphics are not stored in that JSON.
+
+**No undo worth relying on.** Save a project file as a restore point before
+anything structural. Restoring a large scene can take minutes.
+
+**Point indices are positional.** `DeletePoint` and `DeleteLine` shift them.
+Re-read after any structural change.
+
+**Lines and points are different index spaces.** Line endpoints come as
+coordinates, not indices.
+
+**No seam getter.** There is `GetSeamlinePairGroupListInPattern(patternIndex)`,
+group names, and `GetPatternGroupsBySeamlineConnectivity` — but nothing
+returns which segment is sewn to which, seam lengths, or notches. The docs
+suggest diffing the group list before and after a call to learn a new seam's
+index. `AddSeamlinePairGroupPartial` takes start/end ratios with no getter for
+them.
+
+**Fabric physics.** No function sets bending, stretch or shear individually;
+the workaround is writing a `.jfab`/`.zfab` and loading it. Editing `fBuK`
+there is ignored and recomputed from `fBuK_v2`.
+
+**Simulation is non-deterministic** between runs.
+
+**Docs drift from builds.** One audit of the surface counted 846 functions
+across six modules, with 25 present but undocumented and one documented but
+absent. Read the surface with `dir()` rather than trusting the documentation.
+
+**C++ SDK is build-pinned.** A DLL works only with the exact CLO build it was
+compiled against; using one from a different version can call the wrong
+functions and crash. The Qt 6.10 migration in V10.0.2 forces a rebuild. This
+is the main reason this project uses Python rather than the C++ SDK.
+
+## No headless mode
+
+There is no headless flag, no `clo --script`, no socket and no RPC. CLO must
+be open, signed in, on a real desktop session. There are some headless export
+paths referenced in the changelog, but no general entry point — which is why
+every integration, including this one, is a listener running inside a live CLO
+process.
+
+## Modules
+
+`pattern_api`, `fabric_api`, `import_api`, `export_api`, `utility_api`,
+`rest_api`, plus `gui_api` from V11.0.1 (native CLO dialogs, tool windows and
+dock panels from Python, no PySide6 needed — useful for showing progress
+inside CLO itself).
+
+`utility_api.RegisterPythonScript(path, menuPath)` registers a script under a
+menu, and the Plug-in Manager accepts `.dll` and `.py` on Windows, `.dylib`
+and `.py` on macOS.
+
+## Sources
+
+- CLO API changelog and API list — developer.clo3d.com
+- `Ubani-Studio/clo3d-mcp`, `adriendelmas/clo3d-mcp-extended`,
+  `ttiimmaacc/mcp-for-clo3d`, `benproj/clo-atelier`,
+  `ZHOUCHENHAO1221/clo3d-python-bridge`, `olgakapito-jpg/clo3d-mcp`
