@@ -22,13 +22,14 @@ import shutil
 import sys
 import tempfile
 import time
+import re
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 from . import capabilities as caps_mod
 from .capabilities import Capabilities
-from .client import LONG_TIMEOUT, BridgeClient, BridgeError
+from .client import LONG_TIMEOUT, BridgeClient, BridgeError, BridgeUnreachable, StalePlugin
 from .geometry import bbox, width_at
 from .models import Scene
 from .planner import (
@@ -70,6 +71,24 @@ PLUGIN_REGISTRY_CANDIDATES = (
     "/Users/Shared/CLO/Plugins",
     os.path.join(os.path.expanduser("~"), "Documents", "CLO", "Plugins"),
 )
+
+
+
+PLUGIN_VERSION_RE = re.compile(r'^PLUGIN_VERSION\s*=\s*["\']([^"\']+)["\']', re.M)
+
+
+def bundled_plugin_version() -> str | None:
+    """The version of the plug-in script this server shipped with.
+
+    Read out of the source rather than imported -- the plug-in imports CLO
+    modules at the top, so it cannot be imported outside CLO.
+    """
+    try:
+        text = find_plugin_file().read_text(encoding="utf-8")
+    except (OSError, RuntimeError):
+        return None
+    found = PLUGIN_VERSION_RE.search(text)
+    return found.group(1) if found else None
 
 
 def find_plugin_registry() -> Path | None:
@@ -265,6 +284,30 @@ class Session:
         except BridgeError:
             return False
 
+    def running_plugin(self) -> dict[str, Any]:
+        """What the script inside CLO reports about itself.
+
+        Returns reachable=False when nothing answers, which is a different
+        problem from a script that answers but is out of date.
+        """
+        try:
+            pong = self.client.request("ping") or {}
+        except BridgeUnreachable as exc:
+            return {"reachable": False, "error": str(exc)}
+        except BridgeError as exc:
+            return {"reachable": True, "error": str(exc)}
+        shipped = bundled_plugin_version()
+        running = pong.get("plugin_version")
+        return {
+            "reachable": True,
+            "version": running,
+            "shipped": shipped,
+            "ops": pong.get("ops"),
+            # A script with no version predates the field, so it is stale by
+            # definition rather than unknown.
+            "stale": bool(shipped) and running != shipped,
+        }
+
     def unstick(self) -> dict[str, Any]:
         """Clear whatever is making CLO look frozen, and repaint it.
 
@@ -278,6 +321,19 @@ class Session:
         """
         try:
             out = self.client.request("unstick", {})
+        except StalePlugin as exc:
+            # The bridge answered; it is simply older than this server.
+            # Saying "not reachable" here would send someone to restart a
+            # script that is running perfectly well.
+            return {
+                "cleared": [],
+                "bridge_reachable": True,
+                "plugin_stale": True,
+                "error": str(exc),
+                "note": "nothing was cleared because the script in CLO "
+                        "predates this tool. Run clo_bridge_setup, re-click "
+                        "Claude Bridge in CLO, then try again.",
+            }
         except (BridgeError, RuntimeError) as exc:
             return {
                 "cleared": [],
@@ -338,6 +394,21 @@ class Session:
         except BridgeError as exc:
             return {"connected": False, "reason": str(exc)}
         out: dict[str, Any] = {"connected": True, "bridge_protocol": ping.get("protocol")}
+        shipped = bundled_plugin_version()
+        running = ping.get("plugin_version")
+        out["plugin_version"] = running
+        if shipped and running != shipped:
+            # Say this up front. Otherwise it surfaces later as a single tool
+            # failing for no apparent reason, which is how it was found.
+            out["plugin_stale"] = True
+            out["plugin_version_available"] = shipped
+            out["warning"] = (
+                f"the Claude Bridge script loaded in CLO is "
+                f"{running or 'older than this server'}, but this server "
+                f"ships {shipped}. Newer tools will fail until it is "
+                f"reloaded: run clo_bridge_setup, then click Plugins -> "
+                f"Plug-in -> Claude Bridge in CLO again."
+            )
         out.update(caps.summary())
         missing_core = [
             f for f in ("read_lines", "identify_on_body", "edit_points")
@@ -347,7 +418,16 @@ class Session:
             out["warning"] = caps.explain_missing(missing_core)
         return out
 
-    def bridge_setup(self) -> dict[str, Any]:
+    def _write_plugin_file(self) -> Path:
+        """Copy the shipped plug-in next to where CLO's file picker opens."""
+        source = find_plugin_file()
+        target_dir = _documents_dir() / "clo-mcp"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / "clo_mcp_plugin.py"
+        shutil.copyfile(source, target)
+        return target
+
+    def bridge_setup(self, force: bool = False) -> dict[str, Any]:
         """Put the plug-in somewhere findable and give the exact clicks.
 
         The one step that cannot be automated: CLO only loads a plug-in a
@@ -355,22 +435,43 @@ class Session:
         can do is place the file where a file picker will find it and name the
         path, rather than leaving someone hunting through site-packages.
         """
-        if self.client.available():
-            try:
-                self.client.request("ping")
+        if self.client.available() and not force:
+            state = self.running_plugin()
+            if state.get("reachable") and not state.get("error"):
+                if not state.get("stale"):
+                    return {
+                        "already_running": True,
+                        "plugin_version": state.get("version"),
+                        "message": "The CLO bridge is already running and up "
+                                   "to date -- nothing to set up. Try "
+                                   "clo_status.",
+                    }
+                # Running, but older than what this server ships. Refresh the
+                # file on disk regardless: the running script is already in
+                # memory, so overwriting it is harmless and is the only way
+                # to get the new one loaded on the next click.
+                refreshed = self._write_plugin_file()
                 return {
                     "already_running": True,
-                    "message": "The CLO bridge is already running -- nothing "
-                               "to set up. Try clo_status.",
+                    "plugin_stale": True,
+                    "plugin_version_running": state.get("version"),
+                    "plugin_version_available": state.get("shipped"),
+                    "path": str(refreshed),
+                    "steps": [
+                        "Switch to CLO.",
+                        "Plugins -> Plug-in -> Claude Bridge.",
+                        "It reloads the refreshed script and says it is "
+                        "listening.",
+                        "Come back and ask me to check the connection.",
+                    ],
+                    "message": (
+                        "The bridge is running, but the script loaded in CLO "
+                        "is older than this server ships. The newer file is "
+                        "now on disk; clicking Claude Bridge again loads it."
+                    ),
                 }
-            except BridgeError:
-                pass
 
-        source = find_plugin_file()
-        target_dir = _documents_dir() / "clo-mcp"
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / "clo_mcp_plugin.py"
-        shutil.copyfile(source, target)
+        target = self._write_plugin_file()
 
         registration = register_in_clo(target)
 
@@ -416,7 +517,7 @@ class Session:
             "steps": steps,
             "note": note,
             "platform": sys.platform,
-            "copied_from": str(source),
+            "copied_from": str(find_plugin_file()),
         }
 
     def library(self, detail: bool = False) -> dict[str, Any]:

@@ -32,6 +32,24 @@ class BridgeError(RuntimeError):
     """Anything that stopped a request from completing."""
 
 
+class BridgeUnreachable(BridgeError):
+    """Nothing answered: CLO is closed, or the script is not running.
+
+    Distinct from a request that reached the bridge and came back refused.
+    Conflating the two produces exactly the wrong advice -- telling someone
+    to restart a script that is running fine.
+    """
+
+
+class StalePlugin(BridgeError):
+    """The bridge answered, but the script in CLO predates this server.
+
+    Expected while iterating from a clone: pulling new code updates the
+    server immediately, while the script inside CLO is whatever was loaded
+    when it started.
+    """
+
+
 @dataclass
 class BridgeState:
     port: int
@@ -42,7 +60,7 @@ class BridgeState:
     @staticmethod
     def read(path: str = STATE_FILE) -> "BridgeState":
         if not os.path.exists(path):
-            raise BridgeError(NOT_RUNNING)
+            raise BridgeUnreachable(NOT_RUNNING)
         try:
             with open(path) as fh:
                 raw = json.load(fh)
@@ -117,6 +135,17 @@ class BridgeClient:
             detail = reply.get("error", "no reason given")
             if reply.get("traceback"):
                 detail = f"{detail}\n{reply['traceback']}"
+            # The bridge answered, so it is alive. It just does not know
+            # this op, which means the script loaded in CLO is older than
+            # this server.
+            if detail.startswith("unknown op"):
+                raise StalePlugin(
+                    f"the Claude Bridge script running in CLO is older than "
+                    f"this server and does not support this operation "
+                    f"({detail.splitlines()[0]}). Run clo_bridge_setup, then "
+                    f"in CLO click Plugins -> Plug-in -> Claude Bridge again "
+                    f"to load the new script."
+                )
             raise BridgeError(detail)
         return reply.get("result")
 
@@ -125,14 +154,14 @@ class BridgeClient:
         while b"\n" not in buf:
             remaining = timeout - (time.time() - started)
             if remaining <= 0:
-                raise BridgeError(TIMED_OUT.format(t=timeout))
+                raise BridgeUnreachable(TIMED_OUT.format(t=timeout))
             conn.settimeout(remaining)
             try:
                 chunk = conn.recv(1 << 20)
             except socket.timeout as exc:
-                raise BridgeError(TIMED_OUT.format(t=timeout)) from exc
+                raise BridgeUnreachable(TIMED_OUT.format(t=timeout)) from exc
             except OSError as exc:
-                raise BridgeError(f"the connection to CLO dropped: {exc}") from exc
+                raise BridgeUnreachable(f"the connection to CLO dropped: {exc}") from exc
             if not chunk:
                 raise BridgeError(
                     "CLO closed the connection without answering. If CLO is "

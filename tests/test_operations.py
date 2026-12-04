@@ -4,6 +4,7 @@ Covers probe -> capabilities -> scene read -> plan -> check -> apply ->
 read-back -> verify, which is the path a real fit change takes.
 """
 
+import pathlib
 import json
 import math
 import os
@@ -36,6 +37,9 @@ V11_SURFACE = {
 }
 
 
+_CURRENT = object()
+
+
 class FakeClo(BridgeClient):
     """A CLO stand-in: two trouser panels, sewn, editable."""
 
@@ -58,6 +62,9 @@ class FakeClo(BridgeClient):
         # painting. Modelled so the suite can prove we take it down.
         self.progress_bar_up = False
         self.repainted = 0
+        self.plugin_version = _CURRENT
+        self.ops = {"ping", "probe", "call", "batch", "move_points",
+                    "exec", "unstick", "shutdown"}
 
     # -- transport --------------------------------------------------------
 
@@ -67,7 +74,18 @@ class FakeClo(BridgeClient):
     def request(self, op, params=None, timeout=None):
         params = params or {}
         if op == "ping":
-            return {"protocol": 2, "modules": sorted(self.surface)}
+            # The real plug-in reports its own version and op list so the
+            # server can spot a script left over from an older install.
+            # Defaults to "current" so only tests that ask for skew see it.
+            from clo_mcp.operations import bundled_plugin_version
+            return {
+                "protocol": 2,
+                "plugin_version": (bundled_plugin_version()
+                                   if self.plugin_version is _CURRENT
+                                   else self.plugin_version),
+                "ops": sorted(self.ops),
+                "modules": sorted(self.surface),
+            }
         if op == "probe":
             return {"version": self.version, "surface": self.surface,
                     "function_count": sum(len(v) for v in self.surface.values())}
@@ -81,6 +99,14 @@ class FakeClo(BridgeClient):
                 # raises the original exception type lets code pass here
                 # that would fail against CLO.
                 raise BridgeError(f"{type(exc).__name__}: {exc}") from exc
+        if op not in self.ops:
+            from clo_mcp.client import StalePlugin
+            raise StalePlugin(
+                "the Claude Bridge script running in CLO is older than this "
+                "server and does not support this operation (unknown op %r). "
+                "Run clo_bridge_setup, then in CLO click Plugins -> Plug-in "
+                "-> Claude Bridge again to load the new script." % op
+            )
         if op == "unstick":
             cleared = []
             for fn, a in (("DeleteProgressBar", (True,)),
@@ -934,3 +960,121 @@ def test_unstick_says_a_dialog_may_be_waiting_when_nothing_was_stranded():
 
     assert "DeleteProgressBar" not in out["cleared"]
     assert "modal dialog" in out["note"]
+
+
+# ---------------------------------------------------------------------------
+# Version skew between the server and the script loaded in CLO
+#
+# Iterating from a clone means a pull updates the server at once while the
+# script inside CLO stays whatever was loaded when it started. The first
+# time this happened the failure was reported as "bridge not reachable",
+# which sends you to restart a script that is running perfectly well.
+# ---------------------------------------------------------------------------
+
+def test_plugin_version_matches_the_manifest():
+    """They are compared at runtime, so they must not drift."""
+    import json
+    from clo_mcp.operations import bundled_plugin_version
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    manifest = json.loads((root / "manifest.json").read_text())
+
+    assert bundled_plugin_version() == manifest["version"]
+
+
+def test_status_warns_when_the_script_in_clo_is_older():
+    clo = FakeClo()
+    clo.plugin_version = "0.1.0"
+
+    st = Session(client=clo).status()
+
+    assert st["connected"] is True
+    assert st["plugin_stale"] is True
+    assert st["plugin_version"] == "0.1.0"
+    assert "clo_bridge_setup" in st["warning"]
+
+
+def test_status_is_quiet_when_the_script_is_current():
+    st = Session(client=FakeClo()).status()
+
+    assert st.get("plugin_stale") is not True
+    assert "warning" not in st
+
+
+def test_an_op_the_old_script_lacks_is_not_reported_as_unreachable():
+    """The bug this came from.
+
+    The bridge answered "unknown op", which means it is alive. Calling that
+    unreachable is the wrong diagnosis and the wrong advice.
+    """
+    clo = FakeClo()
+    clo.ops.discard("unstick")
+
+    out = Session(client=clo).unstick()
+
+    assert out["bridge_reachable"] is True
+    assert out["plugin_stale"] is True
+    assert "predates" in out["note"]
+
+
+def test_stale_and_unreachable_are_different_exception_types():
+    from clo_mcp.client import BridgeError, BridgeUnreachable, StalePlugin
+
+    assert issubclass(BridgeUnreachable, BridgeError)
+    assert issubclass(StalePlugin, BridgeError)
+    assert not issubclass(StalePlugin, BridgeUnreachable)
+
+
+def test_bridge_setup_refreshes_the_file_when_the_running_script_is_stale(
+    tmp_path, monkeypatch
+):
+    """The case that blocked the upgrade.
+
+    bridge_setup used to return "already running, nothing to do" whenever a
+    bridge answered, so there was no way to get a newer script onto disk
+    without killing the old one first.
+    """
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    (tmp_path / "Documents").mkdir()
+
+    clo = FakeClo()
+    clo.plugin_version = "0.1.0"
+    monkeypatch.setattr(clo, "available", lambda: True)
+
+    out = Session(client=clo).bridge_setup()
+
+    assert out["plugin_stale"] is True
+    assert out["plugin_version_running"] == "0.1.0"
+    placed = tmp_path / "Documents" / "clo-mcp" / "clo_mcp_plugin.py"
+    assert placed.exists(), "the newer script must reach disk"
+    assert "PLUGIN_VERSION" in placed.read_text(encoding="utf-8")
+    assert any("Claude Bridge" in step for step in out["steps"])
+
+
+def test_bridge_setup_does_nothing_when_the_running_script_is_current(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    (tmp_path / "Documents").mkdir()
+
+    clo = FakeClo()
+    monkeypatch.setattr(clo, "available", lambda: True)
+
+    out = Session(client=clo).bridge_setup()
+
+    assert out["already_running"] is True
+    assert out.get("plugin_stale") is not True
+    assert not (tmp_path / "Documents" / "clo-mcp").exists()
+
+
+def test_bridge_setup_force_rewrites_even_when_current(tmp_path, monkeypatch):
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    (tmp_path / "Documents").mkdir()
+
+    clo = FakeClo()
+    monkeypatch.setattr(clo, "available", lambda: True)
+
+    out = Session(client=clo).bridge_setup(force=True)
+
+    assert out["already_running"] is False
+    assert (tmp_path / "Documents" / "clo-mcp" / "clo_mcp_plugin.py").exists()

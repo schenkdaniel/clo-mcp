@@ -40,7 +40,7 @@ def clo_status() -> Any:
 
 
 @mcp.tool()
-def clo_bridge_setup() -> Any:
+def clo_bridge_setup(force: bool = False) -> Any:
     """Set up the CLO side of the connection.
 
     Copies the plug-in CLO needs into the user's Documents folder and returns
@@ -49,7 +49,7 @@ def clo_bridge_setup() -> Any:
     bridge is not running. Read the steps out to them one at a time rather
     than dumping the list.
     """
-    return _guard(session.bridge_setup)
+    return _guard(session.bridge_setup, force)
 
 
 @mcp.tool()
