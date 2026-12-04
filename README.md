@@ -156,6 +156,30 @@ The bridge listens on 127.0.0.1 and requires a token written to
 Python inside CLO as you — the same trust level as CLO's own scripting
 console. Don't forward the port.
 
+## Prior art and credit
+
+This is an independent implementation, not a fork, but it stands on what
+other people worked out first and it would be poor form not to say so:
+
+- [`Ubani-Studio/clo3d-mcp`](https://github.com/Ubani-Studio/clo3d-mcp) —
+  the original CLO MCP server that everything else descends from
+- [`adriendelmas/clo3d-mcp-extended`](https://github.com/adriendelmas/clo3d-mcp-extended)
+  and [`ttiimmaacc/mcp-for-clo3d`](https://github.com/ttiimmaacc/mcp-for-clo3d)
+  — between them they established that the way to serve requests from inside
+  CLO is a timer running on CLO's own event loop, the one genuinely hard
+  problem here. This project reaches the same conclusion in its own code.
+- [`benproj/clo-atelier`](https://github.com/benproj/clo-atelier) — the
+  port-and-token handshake through a state file
+- [`ZHOUCHENHAO1221/clo3d-python-bridge`](https://github.com/ZHOUCHENHAO1221/clo3d-python-bridge)
+  — the most candid write-up of CLO's API traps anywhere, much of which is
+  reflected in [docs/CLO_API_NOTES.md](docs/CLO_API_NOTES.md)
+- [`olgakapito-jpg/clo3d-mcp`](https://github.com/olgakapito-jpg/clo3d-mcp) —
+  a Windows named-pipe transport
+
 ## Licence
 
-MIT. Not affiliated with CLO Virtual Fashion.
+MIT — see [LICENSE](LICENSE).
+
+Contains no CLO code and no part of the CLO SDK. Not affiliated with or
+endorsed by CLO Virtual Fashion Inc., who own the CLO name. You need your own
+CLO licence to use this.
