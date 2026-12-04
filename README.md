@@ -27,29 +27,13 @@ terminal.
 
 ### Step 1 — install the extension
 
-If someone handed you a **`clo-mcp.mcpb`** file, double-click it: Claude
-Desktop opens and offers to install it. Click **Install**, and skip to step 2.
+1. Download **`clo-mcp.mcpb`** from the
+   [Releases page](https://github.com/schenkdaniel/clo-mcp/releases).
+2. Double-click it. Claude Desktop opens and offers to install it.
+3. Click **Install**.
 
-Otherwise it has to be built, which is one command and needs Python:
-
-```bash
-git clone https://github.com/schenkdaniel/clo-mcp
-cd clo-mcp
-python scripts/build_bundle.py
-```
-
-That writes `dist/clo-mcp.mcpb`. Double-click it.
-
-> **Maintainer note.** There is no Releases page yet. Pushing a version tag
-> builds the bundle, runs the tests and publishes it as a release asset, so
-> the download becomes a link anyone can use:
->
-> ```bash
-> git tag v0.1.0 && git push origin v0.1.0
-> ```
->
-> The tag has to match `version` in `manifest.json`, or the workflow stops --
-> Claude Desktop will not offer an update unless that version is bumped.
+If someone sent you the `.mcpb` file directly, double-click that instead —
+same thing.
 
 ### Step 2 — connect CLO
 
@@ -308,7 +292,7 @@ the same machine as CLO, so there is nothing for the website to connect to.
 Exposing it publicly would hand anyone who found it arbitrary Python
 execution inside your CLO. Don't.
 
-## Building the bundle
+## Building and releasing the bundle
 
 ```bash
 python scripts/build_bundle.py      # -> dist/clo-mcp.mcpb
@@ -317,6 +301,19 @@ python scripts/build_bundle.py      # -> dist/clo-mcp.mcpb
 Or with the official tool, `npx @anthropic-ai/mcpb pack`. The bundle uses the
 `uv` server type, so dependencies resolve on first run and the user needs no
 Python install of their own.
+
+Releases are cut by pushing a version tag. CI runs the tests, builds the
+bundle and attaches it, which is what makes the download link in step 1
+work:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The tag must match `version` in `manifest.json` or the workflow stops:
+Claude Desktop will not offer an update unless that version is bumped, so a
+release whose manifest still says the old number is a silent no-op for
+every existing install.
 
 ## Development
 
