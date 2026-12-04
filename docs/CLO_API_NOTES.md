@@ -130,3 +130,45 @@ and `.py` on macOS.
 - `Ubani-Studio/clo3d-mcp`, `adriendelmas/clo3d-mcp-extended`,
   `ttiimmaacc/mcp-for-clo3d`, `benproj/clo-atelier`,
   `ZHOUCHENHAO1221/clo3d-python-bridge`, `olgakapito-jpg/clo3d-mcp`
+
+## A responsive bridge does not mean CLO has no dialog up
+
+Correcting an earlier note in this file. The import-on-dirty-document
+finding was recorded as "a modal dialog stops CLO answering the bridge."
+That is wrong, and the mistake matters because it was being used as a
+dialog check.
+
+On Windows the bridge runs on `SetTimer` with a TIMERPROC, which is
+dispatched by *any* message loop that pumps `WM_TIMER` — including the
+nested loop a modal dialog runs while it waits. So the bridge keeps
+answering normally with a dialog on screen.
+
+What actually blocks is the *call that opened the dialog*: it does not
+return until a human dismisses it. So the symptom is one hung call
+while every later call is fine, not a dead bridge.
+
+Consequences:
+
+- `clo_status` answering tells you the plugin is pumping. It tells you
+  nothing about whether CLO is waiting on a human.
+- `_settle_before_opening` is still correct — checkpointing first clears
+  the dirty flag so the dialog never opens — but its docstring's
+  reasoning needs fixing.
+- There is no API to ask whether a dialog is up, so the only sound
+  approach is to avoid opening one.
+
+## `DeleteProgressBar` takes `bForce`
+
+```
+DeleteProgressBar(bForce: bool) -> None
+```
+
+Called with no argument it raises `TypeError`, which is the same trap as
+`ExportZPrjW(path, bCreateThumbnail)`. A progress bar whose delete was
+skipped on an error path leaves CLO looking frozen while the event loop
+is perfectly healthy, and the fix is `DeleteProgressBar(True)` followed
+by `Refresh3DWindow()`.
+
+Worth assuming of any CLO function that looks like it takes no
+arguments: check the arity before trusting it. Two of the four bugs
+found on the first real run were this.
