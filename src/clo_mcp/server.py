@@ -54,6 +54,28 @@ def clo_bridge_setup() -> Any:
 
 
 @mcp.tool()
+def clo_library() -> Any:
+    """List the garments, blocks and avatars this CLO install ships with.
+
+    Check this before drafting anything from scratch. A bundled garment or
+    modular block is professionally drafted, already sewn, and CLO already
+    knows its seam relationships, so modifying one is both easier and better
+    than building a pattern from measurements.
+    """
+    return _guard(session.library)
+
+
+@mcp.tool()
+def clo_open_library_item(name: str) -> Any:
+    """Open one of CLO's bundled garments, blocks or avatars by name.
+
+    Follow it with clo_scene to see the pieces, then clo_plan_fit_change to
+    alter the fit.
+    """
+    return _guard(session.open_library_item, name)
+
+
+@mcp.tool()
 def clo_scene(detail: bool = False) -> Any:
     """List the pattern pieces in the open project.
 

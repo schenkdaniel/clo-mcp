@@ -448,3 +448,95 @@ def test_setup_steps_use_the_right_file_picker_for_the_platform(
     win = Session(client=client).bridge_setup()
     assert not any("Cmd+Shift+G" in step for step in win["steps"])
     assert any("paste this path and open it" in step for step in win["steps"])
+
+
+# ---- the bundled library -------------------------------------------------
+
+def _fake_assets(tmp_path):
+    root = tmp_path / "Assets"
+    (root / "Garment").mkdir(parents=True)
+    (root / "Avatar").mkdir(parents=True)
+    (root / "Modular" / "Womens_Jackets").mkdir(parents=True)
+    for rel in ("Garment/Male_T-shirt.zpac", "Garment/Female_T-shirt.zpac",
+                "Avatar/Female_Emma.avt",
+                "Modular/Womens_Jackets/Single_Breasted.zmod",
+                "Modular/Womens_Jackets/Double_Breasted.zmod",
+                "Garment/notes.txt"):
+        (root / rel).write_bytes(b"x")
+    return root
+
+
+def test_library_reads_what_the_install_actually_ships(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    root = _fake_assets(tmp_path)
+    client = FakeClo()
+    client.surface["utility_api"] = sorted(
+        client.surface["utility_api"] + ["GetCLOAssetFolderPath"])
+    monkeypatch.setattr(
+        client, "_dispatch",
+        lambda mod, fn, args, _o=client._dispatch: (
+            str(root) if fn == "GetCLOAssetFolderPath" else _o(mod, fn, args)))
+
+    lib = Session(client=client).library()
+    assert lib["total"] == 5, "the .txt must not be counted"
+    assert {g["name"] for g in lib["garments"]} == {
+        "Male_T-shirt", "Female_T-shirt"}
+    assert {b["name"] for b in lib["blocks"]} == {
+        "Single_Breasted", "Double_Breasted"}
+    assert lib["avatars"][0]["name"] == "Female_Emma"
+    assert "Womens_Jackets" in lib["blocks"][0]["folder"]
+    assert "clo_open_library_item" in lib["note"]
+
+
+def test_library_explains_an_empty_asset_folder(tmp_path, monkeypatch):
+    """CLO's own library goes empty without disk access, and the fix is a
+    system setting rather than anything in this package."""
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    empty = tmp_path / "Assets"
+    empty.mkdir()
+    client = FakeClo()
+    client.surface["utility_api"] = sorted(
+        client.surface["utility_api"] + ["GetCLOAssetFolderPath"])
+    monkeypatch.setattr(
+        client, "_dispatch",
+        lambda mod, fn, args, _o=client._dispatch: (
+            str(empty) if fn == "GetCLOAssetFolderPath" else _o(mod, fn, args)))
+    lib = Session(client=client).library()
+    assert lib["total"] == 0
+    assert "full disk access" in lib["note"]
+
+
+def test_opening_a_library_item_by_partial_name(tmp_path, monkeypatch):
+    import clo_mcp.operations as ops
+    monkeypatch.setattr(ops, "CHECKPOINT_DIR", str(tmp_path / "cp"))
+    root = _fake_assets(tmp_path)
+    client = FakeClo()
+    client.surface["utility_api"] = sorted(
+        client.surface["utility_api"] + ["GetCLOAssetFolderPath"])
+    opened = []
+    real = client._dispatch
+
+    def dispatch(mod, fn, args):
+        if fn == "GetCLOAssetFolderPath":
+            return str(root)
+        if fn == "ImportFileW":
+            opened.append(args[0])
+            return True
+        return real(mod, fn, args)
+
+    monkeypatch.setattr(client, "_dispatch", dispatch)
+    s = Session(client=client)
+
+    out = s.open_library_item("Single_Breasted")
+    assert out["opened"] is True and out["via"] == "import_api.ImportFileW"
+    assert opened and opened[0].endswith("Single_Breasted.zmod")
+
+    # "T-shirt" matches two, so it must ask rather than guess.
+    amb = s.open_library_item("T-shirt")
+    assert amb["opened"] is False
+    assert sorted(amb["ambiguous"]) == ["Female_T-shirt", "Male_T-shirt"]
+
+    with pytest.raises(ValueError, match="nothing in the library matches"):
+        s.open_library_item("tuxedo")

@@ -53,6 +53,28 @@ open CLO.
 
 ## Using it
 
+### Start from what CLO ships
+
+Ask Claude:
+
+> what's in the CLO library?
+
+CLO bundles a men's and a women's t-shirt, a set of avatars, and a modular
+**block** library (women's jackets and the like). Those are professionally
+drafted and already sewn, so modifying one is both easier and better than
+building a pattern from measurements:
+
+> open the men's t-shirt and make it oversized
+
+> open the single-breasted jacket block so I can see how it's built
+
+If the library comes back empty, CLO has not been granted disk access — its
+own library window will be empty too. That is a system setting, not something
+this can fix.
+
+### Then change the fit
+
+
 Open a project in CLO and describe the problem in plain language:
 
 > the thigh is too tight, let it out 15mm but leave the waist alone
@@ -62,6 +84,20 @@ Open a project in CLO and describe the problem in plain language:
 > measure the front panel for me
 
 > what pieces are in this project?
+
+### Drafting from measurements
+
+Only when nothing in the library is close. Claude can draft a bodice, sleeve
+and the blocks below from body measurements — useful for a figure CLO's
+avatars do not match, such as a game character, or a garment CLO does not
+ship. It is a starting block, not a fitted pattern; the proportions are
+standard approximations and a designer will want to move them.
+
+Every draft is checked before it is created: all four seams have to match, the
+sleeve cap is fitted to the armscye by measurement rather than by a guessed
+constant, and an impossible request is refused with the reason. Ask for a wide
+sleeve on a high armhole and it will tell you to lower the armhole rather than
+hand you a sleeve that cannot be set.
 
 Two things worth knowing:
 

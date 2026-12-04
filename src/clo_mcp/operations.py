@@ -186,6 +186,119 @@ class Session:
             "copied_from": str(source),
         }
 
+    def library(self) -> dict[str, Any]:
+        """What CLO actually ships, read off this install.
+
+        Worth reading rather than assuming. CLO's bundled *garments* are thin
+        -- a men's and a women's t-shirt -- but the modular **block** library
+        that comes with the software is not, and what is present varies with
+        version and with whether CLO was granted disk access. So ask.
+
+        Starting from one of these beats drafting from scratch: it is
+        professionally drafted, already sewn, and CLO already knows its seam
+        relationships.
+        """
+        root = self.client.call("utility_api", "GetCLOAssetFolderPath", True)
+        if not root:
+            raise RuntimeError(
+                "CLO did not report an asset folder path"
+            )
+        base = Path(str(root))
+        if not base.exists():
+            raise RuntimeError(
+                f"CLO reports its assets at {base}, which this process cannot "
+                "see. If CLO's own library window is also empty, CLO may need "
+                "full disk access in your system settings."
+            )
+
+        kinds = {
+            ".zpac": "garments",
+            ".zprj": "projects",
+            ".zmod": "blocks",
+            ".zblc": "blocks_legacy",
+            ".avt": "avatars",
+        }
+        found: dict[str, list[dict[str, str]]] = {v: [] for v in kinds.values()}
+        total = 0
+        for path in sorted(base.rglob("*")):
+            if not path.is_file():
+                continue
+            group = kinds.get(path.suffix.lower())
+            if group is None:
+                continue
+            total += 1
+            found[group].append({
+                "name": path.stem,
+                "path": str(path),
+                "folder": str(path.parent.relative_to(base)),
+            })
+
+        out: dict[str, Any] = {
+            "asset_root": str(base),
+            "total": total,
+            **{k: v for k, v in found.items() if v},
+        }
+        empty = [k for k, v in found.items() if not v]
+        if empty:
+            out["none_found"] = empty
+        if not total:
+            out["note"] = (
+                "nothing found under the asset folder. If CLO's own library "
+                "window is empty too, grant CLO full disk access in your "
+                "system settings and restart it."
+            )
+        else:
+            out["note"] = (
+                "open one with clo_open_library_item, then edit it with "
+                "clo_plan_fit_change -- a bundled garment is already drafted "
+                "and sewn, so modifying one is both easier and better than "
+                "drafting from measurements."
+            )
+        return out
+
+    def open_library_item(self, name: str) -> dict[str, Any]:
+        """Open a bundled garment, block or avatar by name."""
+        lib = self.library()
+        candidates: list[dict[str, str]] = []
+        for group in ("garments", "projects", "blocks", "blocks_legacy", "avatars"):
+            candidates.extend(lib.get(group) or [])
+        if not candidates:
+            raise RuntimeError("this install has no library items to open")
+
+        needle = name.strip().lower()
+        exact = [c for c in candidates if c["name"].lower() == needle]
+        partial = [c for c in candidates if needle in c["name"].lower()]
+        hits = exact or partial
+        if not hits:
+            raise ValueError(
+                f"nothing in the library matches {name!r}. Available: "
+                + ", ".join(sorted(c["name"] for c in candidates)[:25])
+            )
+        if len(hits) > 1:
+            return {
+                "opened": False,
+                "ambiguous": [c["name"] for c in hits],
+                "detail": f"{name!r} matches several items; name one exactly",
+            }
+
+        chosen = hits[0]
+        for module, fn in (("import_api", "ImportFileW"),
+                           ("import_api", "ImportFile")):
+            if fn in self.caps().surface.get(module, []):
+                self.client.call(module, fn, chosen["path"], timeout=LONG_TIMEOUT)
+                return {
+                    "opened": True,
+                    "name": chosen["name"],
+                    "path": chosen["path"],
+                    "via": f"{module}.{fn}",
+                    "note": "read it with clo_scene before editing; the piece "
+                            "indices are what the fit tools work against",
+                }
+        raise RuntimeError(
+            "no file-open function in this CLO build; open it by hand: "
+            + chosen["path"]
+        )
+
     def scene(self, detail: bool = False) -> dict[str, Any]:
         """List the pieces, with enough to decide which ones a request means."""
         scene = self._scene()
