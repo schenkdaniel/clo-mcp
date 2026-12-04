@@ -60,11 +60,54 @@ Plugin tab each session (or `Edit > Python Script`). You should see:
 [clo-mcp] CLO stays usable; requests run between UI events.
 ```
 
-Then point Claude at it:
+Then point Claude at it. Either surface works, because both run on your own
+machine.
+
+**Claude Code:**
 
 ```bash
 claude mcp add clo3d -- clo-mcp
 ```
+
+**Claude Desktop:** Settings -> Developer -> Edit Config, then add:
+
+```json
+{
+  "mcpServers": {
+    "clo3d": {
+      "command": "C:\\path\\to\\your\\venv\\Scripts\\clo-mcp.exe"
+    }
+  }
+}
+```
+
+Use the full path to the `clo-mcp.exe` that `pip install -e .` created in
+whichever environment you installed into (`where clo-mcp` will tell you).
+Restart Claude Desktop afterwards. If you would rather not depend on the
+entry point:
+
+```json
+{
+  "mcpServers": {
+    "clo3d": {
+      "command": "C:\\Path\\To\\python.exe",
+      "args": ["-m", "clo_mcp.server"]
+    }
+  }
+}
+```
+
+**Not claude.ai.** Custom connectors on the website are brokered from
+Anthropic's cloud and need a public HTTPS URL on port 443. This server has to
+run on the same machine as CLO -- it talks to the bridge on `127.0.0.1` and
+reads the token out of `~/.clo-mcp/bridge.json` -- so there is nothing for the
+website to connect to. Exposing it publicly would hand anyone who found it
+arbitrary Python execution inside your CLO. Don't.
+
+**Install into Windows Python, not WSL.** CLO is a Windows application and the
+bridge listens on Windows' loopback, writing its token to your Windows home
+directory. A server running under WSL is in a different home directory and on
+a different loopback, so it will not find the bridge.
 
 Start with `clo_status` — it reports your CLO version, what it can do, and for
 anything missing, which CLO release added it.
