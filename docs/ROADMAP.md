@@ -180,8 +180,14 @@ Known faults, in the order they should be fixed:
 2. **Internal lines do not follow outline edits.** Darts end up millimetres
    from their notches, and pocket marks stay behind when the rise moves.
    Nothing in the API moves or deletes an internal line.
-3. **Darts cannot be removed**, so a block with darts cannot become a true
-   jean, and a rise cannot be lowered by cutting the waist edge down.
+3. **Darts cannot be removed from a piece** -- confirmed, the API has no
+   way to delete an internal line. The route is to redraw each panel as a
+   new piece from its current outline (curved edges are possible: spline
+   vertex type 2), take the dart intake out of the waist, sew the new
+   pieces together, place them on the avatar and delete the originals.
+   Creating and deleting pieces is verified. Still to build and test:
+   recovering curve shape from a reported arc length, sewing new pieces
+   (`AddSeamlinePairGroup`, never yet called), and 3D arrangement.
 4. **Pockets are drawn outlines**, not sewn pieces, and carry no
    topstitching.
 5. **The one-shot garment tool has no ramp**, so fullness that starts

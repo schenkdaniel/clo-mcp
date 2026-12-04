@@ -435,3 +435,44 @@ across a save and reload: unused fabrics are dropped and the rest renumber.
 `utility_api.GetAvatarMeasurements(0)` gives named body measurements
 (waist, high hip, low hip, crotch height and so on), which is what makes it
 possible to size a waistband for where it will actually sit.
+
+## What can and cannot be removed from a piece
+
+Measured on CLO 2026.2.180 while trying to take the darts out of the
+trouser block.
+
+- **Internal lines cannot be deleted.** `DeleteLine(piece, index)` with an
+  index past the outline lines returns cleanly and does nothing; the
+  internal shape count is unchanged. Nothing else in `pattern_api` or
+  `utility_api` removes an internal shape. `DeleteObject` is for Object
+  Browser entries (fabrics, topstitches), not pattern geometry.
+- **Outline lines can.** `DeleteLine(piece, k)` on an outline line removes
+  both of its end points and merges the neighbours: deleting one 9.6mm
+  dart-notch segment turned 63.7 + 9.6 + 9.6 into a single 82.8mm waist
+  line. The edit is mirrored onto a linked twin.
+- **Whole pieces can.** `DeletePatternPiece(index)`.
+
+So a dart cannot be removed from a piece. A dart-free panel has to be a
+new piece.
+
+## Creating a piece with curved edges
+
+`CreatePatternWithPoints([(x, y, vertexType), ...]) -> index`, in world
+coordinates. Vertex types, confirmed on a scratch piece:
+
+- `0` straight point: a corner of the outline.
+- `2` spline curve point: the edge curves through it. It is not a corner
+  and does not appear in `GetPatternOutlinePoints`. A 200mm edge with one
+  spline point pushed 40mm out measured 218.0mm.
+- `3` Bezier curve point: a control point; the same edge measured 204.2mm.
+- `1` is accepted and behaves like a curve point with no bulge. The
+  documentation lists only 0, 2 and 3.
+
+`GetPatternInputInformation(piece)` reports each outline line's type:
+`"Straight type"` or an empty string for a curve. On the trouser front the
+curved lines are the upper side seam, the upper inseam, the crotch curve
+and the three waist stretches between dart notches.
+
+`CutPatternAlongInternalShapes(piece, shapeIndex, cutAndSew)` cuts a piece
+along an internal line and can leave the halves sewn together. That is the
+route from a drawn yoke line to a real yoke seam. Not yet tried.
